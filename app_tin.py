@@ -102,6 +102,63 @@ def clean_title(t):
     return re.sub(r"\s+-\s+[^-]{3,70}$", "", t).strip()
 
 
+def fetch_title(url):
+    """Lay <title> cua bai bao, loi thi tra ve rong."""
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": UA, "Accept-Language": "vi,en;q=0.8"})
+        raw = urllib.request.urlopen(req, timeout=12).read(300000)
+        m = re.search(rb"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
+        if not m:
+            return ""
+        txt = m.group(1)
+        enc = "utf-8"
+        head = raw[:2000].decode("latin-1", "ignore").lower()
+        mm = re.search(r'charset=["\']?([\w-]+)', head)
+        if mm:
+            enc = mm.group(1)
+        try:
+            title = txt.decode(enc, "ignore")
+        except Exception:
+            title = txt.decode("utf-8", "ignore")
+        title = html.unescape(re.sub(r"\s+", " ", title)).strip()
+        return title[:200]
+    except Exception:
+        return ""
+
+
+def manual_items():
+    """Doc links.txt: moi dong  URL | Tieu de (tuy chon) | local/national (tuy chon)."""
+    path = os.path.join(HERE, "links.txt")
+    if not os.path.exists(path):
+        return []
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [p.strip() for p in line.split("|")]
+            url = parts[0]
+            if not re.match(r"^https?://", url, re.I):
+                continue
+            title = parts[1] if len(parts) > 1 and parts[1] else fetch_title(url)
+            if not title:
+                title = urllib.parse.urlparse(url).netloc
+            hint = parts[2].lower() if len(parts) > 2 else ""
+            local, mil, topic = classify(title + " " + url)
+            if hint in ("local", "national"):
+                group = hint
+            else:
+                group = "local" if local else "national"
+            host = urllib.parse.urlparse(url).netloc.replace("www.", "")
+            out.append(dict(title=title, link=url, source=host, ago="vừa thêm",
+                            ts=NOW.timestamp(), group=group, topic=topic,
+                            mil=mil or True, manual=True))
+    return out
+
+
+
 def classify(title):
     t = strip_accents(title)
     local = any(r.search(t) for _, r in LOCAL_RE)
@@ -208,6 +265,27 @@ border-radius:11px;padding:13px 15px;margin-bottom:11px;transition:.14s}
 .empty{background:#fff;border:1px dashed var(--line);border-radius:12px;padding:36px;text-align:center;color:var(--muted)}
 footer{max-width:1060px;margin:0 auto;padding:0 18px 40px;font-size:11.5px;color:var(--muted)}
 footer a{color:var(--muted)}
+.btn{border:1px solid #f0d9b4;background:#fff8ec;color:var(--red);border-radius:10px;
+padding:9px 13px;font:700 13px inherit;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.btn:hover{background:#fff}
+.btn:disabled{opacity:.6;cursor:wait}
+.btn.ghost{background:transparent;color:#ffe6c6;border-color:rgba(255,255,255,.4)}
+.modal{position:fixed;inset:0;background:rgba(30,5,8,.55);display:none;align-items:center;
+justify-content:center;padding:18px;z-index:50}
+.modal.on{display:flex}
+.box{background:#fffdf8;border-radius:16px;padding:20px;width:min(470px,100%);
+box-shadow:0 24px 60px rgba(0,0,0,.35)}
+.box h3{margin:0 0 4px;color:var(--red);font-size:17px}
+.box p{margin:0 0 14px;font-size:12.5px;color:var(--muted);line-height:1.5}
+.field{display:block;margin-bottom:11px}
+.field span{display:block;font-size:12px;font-weight:700;color:#6d5549;margin-bottom:5px}
+.field input,.field select{width:100%;padding:10px 12px;border:1px solid var(--line);
+border-radius:9px;font:14px inherit;background:#fff;color:var(--ink)}
+.actions{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);
+background:#26120f;color:#ffe9c9;padding:11px 16px;border-radius:10px;font-size:13px;
+opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-align:center}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
 @media(max-width:560px){h1{font-size:18px}.card a{font-size:15px}.tabs button{padding:7px 10px;font-size:12.5px}}
 </style></head><body>
 <header><div class="hd">
@@ -223,6 +301,9 @@ footer a{color:var(--muted)}
     <button data-g="local" class="on">Trong Ninh Bình <b id="cl"></b></button>
     <button data-g="national">Ngoài Ninh Bình <b id="cn"></b></button>
   </div>
+  <button class="btn" id="btnAdd">＋ Thêm link</button>
+  <button class="btn" id="btnRefresh">⟳ Cập nhật</button>
+  <button class="btn ghost" id="btnCfg" title="Cài đặt">⚙</button>
 </div>
 </div></header>
 
@@ -237,8 +318,44 @@ footer a{color:var(--muted)}
   Nguồn: Google News VN • Cổng TTĐT phường Đồng Văn • Báo Ninh Bình • Báo Quân đội nhân dân.
 </footer>
 
+<div class="modal" id="mAdd"><div class="box">
+  <h3>Thêm link báo</h3>
+  <p>Dán link bài viết, hệ thống sẽ lấy tiêu đề và đưa vào danh sách. Cần đăng nhập GitHub.</p>
+  <label class="field"><span>Link bài báo</span>
+    <input id="lnkUrl" type="url" placeholder="https://..."></label>
+  <label class="field"><span>Tiêu đề (không bắt buộc)</span>
+    <input id="lnkTitle" type="text" placeholder="Để trống sẽ tự lấy tiêu đề"></label>
+  <label class="field"><span>Nhóm tin</span>
+    <select id="lnkGroup">
+      <option value="auto">Tự động</option>
+      <option value="local">Trong Ninh Bình</option>
+      <option value="national">Ngoài Ninh Bình</option>
+    </select></label>
+  <div class="actions">
+    <button class="btn ghost" style="color:#6d5549;border-color:#e3d3be" data-close="mAdd">Hủy</button>
+    <button class="btn" id="btnSend">Gửi</button>
+  </div>
+</div></div>
+
+<div class="modal" id="mCfg"><div class="box">
+  <h3>Cập nhật ngay</h3>
+  <p>Dán GitHub token (quyền <b>Actions: Read and write</b>) để bấm cập nhật không cần chờ 6 giờ.
+     Token chỉ lưu trên trình duyệt này.</p>
+  <label class="field"><span>GitHub token</span>
+    <input id="cfgToken" type="password" placeholder="github_pat_..."></label>
+  <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank"
+        rel="noopener">Tạo token mới</a> — chọn đúng repo, mục Actions: Read and write.</p>
+  <div class="actions">
+    <button class="btn ghost" style="color:#6d5549;border-color:#e3d3be" data-close="mCfg">Đóng</button>
+    <button class="btn" id="btnSaveCfg">Lưu</button>
+  </div>
+</div></div>
+
+<div class="toast" id="toast"></div>
+
 <script>
 const DATA = __DATA__;
+const REPO = "__REPO__";
 const LABEL = {local:"Ninh Bình", national:"Toàn quốc"};
 const TOPIC_LABEL = {"tuyen-quan":"Tuyển quân", "chinh-sach":"Chính sách", "ccb":"Cựu chiến binh",
   "an-ninh":"An ninh – QP", "hoat-dong":"Hoạt động"};
@@ -265,13 +382,13 @@ function render(){
                             topic==="all" ? "" : " • "+TOPIC_LABEL[topic]);
   if(!rows.length){ listEl.innerHTML = '<div class="empty">Không có tin phù hợp. Thử bỏ bộ lọc hoặc từ khóa khác.</div>'; return; }
   listEl.innerHTML = rows.map(d=>{
-    const isNew = d.ts && (Date.now()/1000 - d.ts) < 43200;
+    const isNew = d.manual || (d.ts && (Date.now()/1000 - d.ts) < 43200);
     return `<article class="card">
       <a href="${d.link}" target="_blank" rel="noopener">${d.title}</a>
       <div class="row">
         <span class="tag src">${d.source||"Nguồn"}</span>
-        <span>${d.ago||""}</span>
-        ${isNew?'<span class="tag new">Mới</span>':""}
+        <span>${d.manual?"vừa thêm":(d.ago||"")}</span>
+        ${d.manual?'<span class="tag new">Tự thêm</span>':(isNew?'<span class="tag new">Mới</span>':"")}
         ${d.mil?'<span class="tag qp">Quân sự – QP</span>':""}
         ${d.topic!=="hoat-dong"?'<span class="tag">'+(TOPIC_LABEL[d.topic]||"")+'</span>':""}
       </div>
@@ -290,6 +407,104 @@ chipsEl.addEventListener("click", e=>{
 });
 document.getElementById("q").addEventListener("input", e=>{ text = e.target.value; render(); });
 document.addEventListener("keydown", e=>{ if(e.key==="/" && document.activeElement.id!=="q"){ e.preventDefault(); document.getElementById("q").focus(); }});
+
+/* ---------------- them link ---------------- */
+const toastEl = document.getElementById("toast");
+let toastTimer = null;
+function toast(msg, ms){
+  toastEl.textContent = msg; toastEl.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>toastEl.classList.remove("on"), ms||4000);
+}
+function openModal(id){ document.getElementById(id).classList.add("on"); }
+function closeModal(id){ document.getElementById(id).classList.remove("on"); }
+
+document.getElementById("btnAdd").onclick = ()=>{
+  if(!REPO){ toast("Chưa cấu hình repo GitHub."); return; }
+  const saved = localStorage.getItem("tin_last_url") || "";
+  document.getElementById("lnkUrl").value = "";
+  document.getElementById("lnkTitle").value = "";
+  openModal("mAdd");
+  setTimeout(()=>document.getElementById("lnkUrl").focus(), 60);
+};
+
+document.getElementById("btnSend").onclick = ()=>{
+  const url = document.getElementById("lnkUrl").value.trim();
+  const title = document.getElementById("lnkTitle").value.trim();
+  const grp = document.getElementById("lnkGroup").value;
+  if(!/^https?:\/\/.+/i.test(url)){ toast("Link chưa đúng. Phải bắt đầu bằng http:// hoặc https://"); return; }
+  const body = `Link: ${url}\nTieu de: ${title}\nNhom: ${grp}\n\n(Gui tu trang tin Quan su Dong Van)`;
+  const issue = `https://github.com/${REPO}/issues/new?title=${encodeURIComponent("[Link] " + (title || url))}` +
+                `&body=${encodeURIComponent(body)}`;
+  localStorage.setItem("tin_last_url", url);
+  window.open(issue, "_blank");
+  closeModal("mAdd");
+  toast("Đã mở GitHub. Bấm Create để gửi link.");
+};
+
+/* ---------------- cap nhat ngay ---------------- */
+const btnRefresh = document.getElementById("btnRefresh");
+btnRefresh.onclick = async ()=>{
+  if(!REPO){ toast("Chưa cấu hình repo GitHub."); return; }
+  const token = localStorage.getItem("tin_gh_token");
+  if(!token){
+    window.open(`https://github.com/${REPO}/actions/workflows/pages.yml`, "_blank");
+    toast("Bấm Run workflow để cập nhật (hoặc lưu token ở nút ⚙).", 6000);
+    return;
+  }
+  btnRefresh.disabled = true;
+  const old = btnRefresh.textContent;
+  btnRefresh.textContent = "Đang cập nhật…";
+  try{
+    const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/pages.yml/dispatches`, {
+      method: "POST",
+      headers: {Authorization: "Bearer " + token, Accept: "application/vnd.github+json"},
+      body: JSON.stringify({ref: "main"})
+    });
+    if(!r.ok) throw new Error("HTTP " + r.status + " – kiểm tra quyền token");
+    toast("Đã gửi yêu cầu, chờ 1–2 phút…", 8000);
+    for(let i=0;i<40;i++){
+      await new Promise(s=>setTimeout(s, 6000));
+      const rr = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/pages.yml/runs?per_page=1`,
+        {headers: {Authorization: "Bearer " + token, Accept: "application/vnd.github+json"}});
+      if(!rr.ok) continue;
+      const j = await rr.json();
+      const run = (j.workflow_runs||[])[0];
+      if(run && run.status === "completed"){
+        if(run.conclusion === "success"){ toast("Xong, đang tải lại…"); setTimeout(()=>location.reload(), 900); }
+        else { toast("Cập nhật lỗi. Mở tab Actions để xem."); }
+        return;
+      }
+    }
+    toast("Vẫn đang chạy, xem tab Actions.");
+  }catch(e){
+    toast("Lỗi: " + e.message, 6000);
+  }finally{
+    btnRefresh.disabled = false; btnRefresh.textContent = old;
+  }
+};
+
+/* ---------------- cau hinh token ---------------- */
+document.getElementById("btnCfg").onclick = ()=>{
+  document.getElementById("cfgToken").value = localStorage.getItem("tin_gh_token") || "";
+  openModal("mCfg");
+};
+document.getElementById("btnSaveCfg").onclick = ()=>{
+  const v = document.getElementById("cfgToken").value.trim();
+  if(v) localStorage.setItem("tin_gh_token", v);
+  else localStorage.removeItem("tin_gh_token");
+  closeModal("mCfg");
+  toast(v ? "Đã lưu token trên trình duyệt này." : "Đã xoá token.");
+};
+document.querySelectorAll("[data-close]").forEach(b=>b.onclick = ()=>closeModal(b.dataset.close));
+document.querySelectorAll(".modal").forEach(m=>m.addEventListener("click", e=>{
+  if(e.target === m) closeModal(m.id);
+}));
+
+if(!REPO){
+  ["btnAdd","btnRefresh","btnCfg"].forEach(id=>{ document.getElementById(id).style.display = "none"; });
+}
+
 chipHtml(); render();
 </script></body></html>"""
 
@@ -302,7 +517,12 @@ def main():
         return 1
     data = [dict(title=i["clean"], link=i["link"], source=i["source"],
                  ago=i["ago"], ts=i["ts"], group=i["group"],
-                 topic=i["topic"], mil=i["mil"]) for i in items]
+                 topic=i["topic"], mil=i["mil"], manual=False) for i in items]
+
+    # link do nguoi dung tu gui (links.txt) luon nam tren dau
+    have = {d["link"] for d in data}
+    manual = [m for m in manual_items() if m["link"] not in have]
+    data = manual + data
 
     out_dir = os.environ.get("TIN_OUT_DIR") or HERE
     os.makedirs(out_dir, exist_ok=True)
@@ -341,9 +561,11 @@ def main():
 
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     stamp = datetime.now().strftime("%H:%M – %d/%m/%Y")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
     out = (PAGE.replace("__DATA__", payload)
                .replace("__TIME__", stamp)
-               .replace("__TOTAL__", str(len(data))))
+               .replace("__TOTAL__", str(len(data)))
+               .replace("__REPO__", repo))
     name = "app.html" if out_dir == HERE else "index.html"
     path = os.path.join(out_dir, name)
     with open(path, "w", encoding="utf-8") as f:
