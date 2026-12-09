@@ -1,0 +1,6 @@
+# Danh sach link bai bao tu them.
+# Cu phap moi dong:  URL | Tieu de (tuy chon) | local/national (tuy chon)
+# Dong bat dau bang # la ghi chu, se bo qua.
+#
+# Vi du:
+# https://baoninhbinh.org.vn/bai-viet-moi.html | Tieu de bai | local
