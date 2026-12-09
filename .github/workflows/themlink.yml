@@ -1,0 +1,95 @@
+name: Them link bao
+
+# Kich hoat khi chu repo (hoac cong tac vien) bam "Gui" o trang tin:
+# trang se mo san mot Issue moi voi tieu de bat dau bang [Link].
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  add:
+    if: >
+      startsWith(github.event.issue.title, '[Link]') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      TIN_OUT_DIR: dist
+      TIN_NO_NOTIFY: "1"
+    steps:
+      - name: Lay ma nguon
+        uses: actions/checkout@v4
+
+      - name: Cai Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Doc link tu Issue
+        id: add
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: python them_link.py
+
+      - name: Tao lai trang
+        if: steps.add.outputs.added == '1'
+        run: python app_tin.py
+
+      - name: Chuan bi thu muc web
+        if: steps.add.outputs.added == '1'
+        run: |
+          mkdir -p dist
+          touch dist/.nojekyll
+
+      - name: Dong goi site
+        if: steps.add.outputs.added == '1'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Publish len GitHub Pages
+        if: steps.add.outputs.added == '1'
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Luu links.txt
+        if: steps.add.outputs.added == '1'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add links.txt
+          git commit -m "Them link tu Issue #${{ github.event.issue.number }}"
+          git push
+
+      - name: Phan hoi Issue
+        uses: actions/github-script@v7
+        env:
+          ADDED: ${{ steps.add.outputs.added }}
+          LINK: ${{ steps.add.outputs.url }}
+        with:
+          script: |
+            const added = process.env.ADDED === '1';
+            const body = added
+              ? `Đã thêm link vào trang.\n\n${process.env.LINK}\n\nTrang sẽ hiển thị sau khoảng 1 phút.`
+              : `Link này đã có trong danh sách, không thêm lại.`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number, body
+            });
+            await github.rest.issues.update({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number, state: 'closed'
+            });
