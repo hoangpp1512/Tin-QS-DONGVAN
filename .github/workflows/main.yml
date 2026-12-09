@@ -3,7 +3,7 @@ name: Cap nhat tin
 # Chay 4 lan/ngay: 00, 06, 12, 18 gio UTC = 07, 13, 19, 01 gio Viet Nam.
 on:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "0 */3 * * *"
   workflow_dispatch:        # bam chay tay tren tab Actions
   push:
     branches: [main]
