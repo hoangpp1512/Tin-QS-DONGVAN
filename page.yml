@@ -1,0 +1,62 @@
+name: Cap nhat tin
+
+# Chay 4 lan/ngay: 00, 06, 12, 18 gio UTC = 07, 13, 19, 01 gio Viet Nam.
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:        # bam chay tay tren tab Actions
+  push:
+    branches: [main]
+    paths:
+      - "app_tin.py"
+      - ".github/workflows/pages.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TIN_OUT_DIR: dist
+      TIN_NO_NOTIFY: "1"
+    steps:
+      - name: Lay ma nguon
+        uses: actions/checkout@v4
+
+      - name: Cai Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tao trang tin
+        run: python app_tin.py
+
+      - name: Chuan bi thu muc web
+        run: |
+          mkdir -p dist
+          touch dist/.nojekyll
+          ls -la dist
+
+      - name: Dong goi site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish len GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
