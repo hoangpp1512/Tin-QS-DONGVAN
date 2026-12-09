@@ -343,9 +343,12 @@ opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-ali
      Token chỉ lưu trên trình duyệt này.</p>
   <label class="field"><span>GitHub token</span>
     <input id="cfgToken" type="password" placeholder="github_pat_..."></label>
+  <p id="cfgInfo" style="font-size:12px;color:#6d5549;margin:0 0 10px"></p>
   <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank"
-        rel="noopener">Tạo token mới</a> — chọn đúng repo, mục Actions: Read and write.</p>
+        rel="noopener">Tạo token mới</a> — chọn đúng repo, mục Actions: Read and write.
+     Token classic thì cần quyền <b>repo</b> + <b>workflow</b>.</p>
   <div class="actions">
+    <button class="btn ghost" style="color:#6d5549;border-color:#e3d3be" id="btnTest">Kiểm tra</button>
     <button class="btn ghost" style="color:#6d5549;border-color:#e3d3be" data-close="mCfg">Đóng</button>
     <button class="btn" id="btnSaveCfg">Lưu</button>
   </div>
@@ -444,41 +447,66 @@ document.getElementById("btnSend").onclick = ()=>{
 
 /* ---------------- cap nhat ngay ---------------- */
 const btnRefresh = document.getElementById("btnRefresh");
+
+async function getBranch(){
+  const saved = localStorage.getItem("tin_branch");
+  if(saved) return saved;
+  try{
+    const r = await fetch(`https://api.github.com/repos/${REPO}`, {headers:{Accept:"application/vnd.github+json"}});
+    if(r.ok){
+      const j = await r.json();
+      if(j.default_branch){ localStorage.setItem("tin_branch", j.default_branch); return j.default_branch; }
+    }
+  }catch(e){}
+  return "main";
+}
+
 btnRefresh.onclick = async ()=>{
   if(!REPO){ toast("Chưa cấu hình repo GitHub."); return; }
   const token = localStorage.getItem("tin_gh_token");
   if(!token){
     window.open(`https://github.com/${REPO}/actions/workflows/pages.yml`, "_blank");
-    toast("Bấm Run workflow để cập nhật (hoặc lưu token ở nút ⚙).", 6000);
+    toast("Đã mở tab Actions — bấm nút Run workflow ở đó. Muốn 1 nút là chạy, lưu token ở ⚙.", 9000);
     return;
   }
   btnRefresh.disabled = true;
   const old = btnRefresh.textContent;
   btnRefresh.textContent = "Đang cập nhật…";
   try{
+    const branch = await getBranch();
+    const t0 = Date.now();
     const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/pages.yml/dispatches`, {
       method: "POST",
       headers: {Authorization: "Bearer " + token, Accept: "application/vnd.github+json"},
-      body: JSON.stringify({ref: "main"})
+      body: JSON.stringify({ref: branch})
     });
-    if(!r.ok) throw new Error("HTTP " + r.status + " – kiểm tra quyền token");
+    if(!r.ok){
+      const hint = r.status === 401 ? "Token sai hoặc đã hết hạn"
+        : r.status === 403 ? "Token thiếu quyền Actions: Read and write"
+        : r.status === 404 ? "Sai tên repo, hoặc token không được cấp cho repo này"
+        : r.status === 422 ? `Nhánh '${branch}' không tồn tại — vào ⚙ bấm Kiểm tra`
+        : "HTTP " + r.status;
+      throw new Error(hint);
+    }
     toast("Đã gửi yêu cầu, chờ 1–2 phút…", 8000);
     for(let i=0;i<40;i++){
       await new Promise(s=>setTimeout(s, 6000));
-      const rr = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/pages.yml/runs?per_page=1`,
+      const rr = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/pages.yml/runs?event=workflow_dispatch&per_page=5`,
         {headers: {Authorization: "Bearer " + token, Accept: "application/vnd.github+json"}});
       if(!rr.ok) continue;
       const j = await rr.json();
-      const run = (j.workflow_runs||[])[0];
-      if(run && run.status === "completed"){
-        if(run.conclusion === "success"){ toast("Xong, đang tải lại…"); setTimeout(()=>location.reload(), 900); }
-        else { toast("Cập nhật lỗi. Mở tab Actions để xem."); }
+      const runs = j.workflow_runs || [];
+      const run = runs.find(x => new Date(x.created_at).getTime() >= t0 - 20000);
+      if(!run) continue;                     // chua thay lan chay moi, cho tiep
+      if(run.status === "completed"){
+        if(run.conclusion === "success"){ toast("Xong, đang tải lại…"); setTimeout(()=>{ location.replace(location.pathname + "?t=" + Date.now()); }, 900); }
+        else { toast("Lần chạy bị lỗi (" + run.conclusion + "). Mở tab Actions để xem log.", 9000); }
         return;
       }
     }
     toast("Vẫn đang chạy, xem tab Actions.");
   }catch(e){
-    toast("Lỗi: " + e.message, 6000);
+    toast("Không chạy được: " + e.message, 9000);
   }finally{
     btnRefresh.disabled = false; btnRefresh.textContent = old;
   }
@@ -487,7 +515,28 @@ btnRefresh.onclick = async ()=>{
 /* ---------------- cau hinh token ---------------- */
 document.getElementById("btnCfg").onclick = ()=>{
   document.getElementById("cfgToken").value = localStorage.getItem("tin_gh_token") || "";
+  const info = document.getElementById("cfgInfo");
+  info.textContent = REPO ? ("Repo: " + REPO + (localStorage.getItem("tin_branch") ? " • nhánh: " + localStorage.getItem("tin_branch") : "")) : "Chưa cấu hình repo.";
   openModal("mCfg");
+};
+document.getElementById("btnTest").onclick = async ()=>{
+  const info = document.getElementById("cfgInfo");
+  if(!REPO){ info.textContent = "Chưa cấu hình repo."; return; }
+  info.textContent = "Đang kiểm tra…";
+  try{
+    const r = await fetch(`https://api.github.com/repos/${REPO}`, {headers:{Accept:"application/vnd.github+json"}});
+    if(!r.ok){ info.textContent = "Không truy cập được repo (HTTP " + r.status + ")."; return; }
+    const j = await r.json();
+    localStorage.setItem("tin_branch", j.default_branch || "main");
+    let pages = "Pages: chưa bật";
+    try{
+      const p = await fetch(`https://api.github.com/repos/${REPO}/pages`, {headers:{Accept:"application/vnd.github+json"}});
+      if(p.ok){ const pj = await p.json(); pages = "Pages: " + (pj.status || "đã bật"); }
+    }catch(e){}
+    info.textContent = "Repo OK • nhánh mặc định: " + (j.default_branch || "?") + " • " + pages;
+  }catch(e){
+    info.textContent = "Lỗi kết nối: " + e.message;
+  }
 };
 document.getElementById("btnSaveCfg").onclick = ()=>{
   const v = document.getElementById("cfgToken").value.trim();
