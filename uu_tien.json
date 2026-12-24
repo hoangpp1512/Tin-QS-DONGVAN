@@ -1,21 +1,8 @@
 {
  "v": 2,
- "updated_at": "2026-12-24T07:59:09.728Z",
- "picks": [
-  {
-   "link": "https://news.google.com/rss/articles/CBMitwFBVV95cUxQTk9leU4waEVPTjA5X3FIUGdQa01Rbm1aUkh3UE9qaXZZNXloWTRybE5oanMtVjlXbmN1YjZCNTIxTUM2a3BjQ3dHTTA1am9WU2Zzc0xnWnNqQXRNUURmVE5leE5uaEJoSVRGZGtWOVRFMW54N203Y2NIeFhrSzFWMGNNZ09NclRUSUFvZG9qT01tSC02NVE1R3Y2akJNM1p5ZFpHVzBoNFhTX1pGYmo3QkN2UG8tdDQ?oc=5",
-   "title": "'Nữ chiến sĩ' robot AI hướng dẫn người dân làm thủ tục tại công an Ninh Bình",
-   "source": "Báo Tuổi Trẻ",
-   "image": "",
-   "group": "local",
-   "topic": "an-ninh",
-   "mil": true,
-   "ts": 1798017840,
-   "ago": "21 giờ trước",
-   "manual": false,
-   "direct": false,
-   "pickedAt": 1798099149104
-  }
- ],
- "removed": {}
+ "updated_at": "2026-12-24T07:59:14.762Z",
+ "picks": [],
+ "removed": {
+  "https://news.google.com/rss/articles/CBMitwFBVV95cUxQTk9leU4waEVPTjA5X3FIUGdQa01Rbm1aUkh3UE9qaXZZNXloWTRybE5oanMtVjlXbmN1YjZCNTIxTUM2a3BjQ3dHTTA1am9WU2Zzc0xnWnNqQXRNUURmVE5leE5uaEJoSVRGZGtWOVRFMW54N203Y2NIeFhrSzFWMGNNZ09NclRUSUFvZG9qT01tSC02NVE1R3Y2akJNM1p5ZFpHVzBoNFhTX1pGYmo3QkN2UG8tdDQ?oc=5": 1798099154046
+ }
 }
