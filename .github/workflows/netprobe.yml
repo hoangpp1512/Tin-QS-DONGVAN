@@ -5,31 +5,8 @@ on: workflow_dispatch
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
-      - name: DNS and tcp
-        run: |
-          set +e
-          getent ahosts dongvan.ninhbinh.gov.vn
-          getent ahosts ninhbinh.gov.vn
-          for hp in dongvan.ninhbinh.gov.vn:443 dongvan.ninhbinh.gov.vn:80 ninhbinh.gov.vn:443 ninhbinh.gov.vn:80 s3-cdn.ninhbinh.gov.vn:443; do
-            h=${hp%:*}; p=${hp#*:}
-            echo "=== tcp $h:$p"
-            timeout 20 bash -c "</dev/tcp/$h/$p" && echo open || echo fail
-          done
-      - name: Direct curl
-        run: |
-          set +e
-          for u in "https://dongvan.ninhbinh.gov.vn/" "http://dongvan.ninhbinh.gov.vn/" "https://ninhbinh.gov.vn/" "http://ninhbinh.gov.vn/" "https://s3-cdn.ninhbinh.gov.vn/"; do
-            echo "=== $u"
-            curl -4 -sS -L -o /tmp/out -w "status=%{http_code} ip=%{remote_ip} connect=%{time_connect} tls=%{time_appconnect} total=%{time_total} size=%{size_download}\n" --connect-timeout 15 --max-time 45 -A "Mozilla/5.0" "$u" 2>&1 | tail -3
-            head -c 140 /tmp/out | tr '\n' ' '; echo
-          done
-      - name: Proxy curl
-        run: |
-          set +e
-          for u in "https://r.jina.ai/https://dongvan.ninhbinh.gov.vn/" "https://r.jina.ai/https://ninhbinh.gov.vn/" "https://dongvan-ninhbinh-gov-vn.translate.goog/?_x_tr_sl=vi&_x_tr_tl=en&_x_tr_hl=en" "https://ninhbinh-gov-vn.translate.goog/?_x_tr_sl=vi&_x_tr_tl=en&_x_tr_hl=en"; do
-            echo "=== $u"
-            curl -sS -L -o /tmp/out -w "status=%{http_code} total=%{time_total} size=%{size_download}\n" --max-time 80 -A "Mozilla/5.0" -H "X-Return-Format: html" "$u" 2>&1 | tail -2
-            head -c 200 /tmp/out | tr '\n' ' '; echo
-          done
+      - uses: actions/checkout@v4
+      - name: Proxy probe
+        run: python .github/netprobe.py
