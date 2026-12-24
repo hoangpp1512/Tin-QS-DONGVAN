@@ -10,7 +10,7 @@ on:
     paths:
       - "app_tin.py"
       - "links.txt"
-      - ".github/workflows/pages.yml"
+      - ".github/workflows/main.yml"
 
 permissions:
   contents: read

@@ -1,1 +1,120 @@
-# Tin-QS-DONGVAN
+# Tin Quân sự – Phường Đồng Văn (bản web)
+
+Trang tin tự cập nhật, chạy trên GitHub, không cần bật máy tính.
+
+- **Nguồn**: Google News tiếng Việt + 3 nguồn trực tiếp Ninh Bình (Cổng TTĐT phường Đồng Văn, Báo Ninh Bình, Cổng TTĐT tỉnh Ninh Bình) + link bạn tự thêm.
+- **Tự cập nhật**: mỗi 3 giờ (8 lần/ngày, giờ Việt Nam).
+- **Giao diện**: lưới thẻ — ảnh trên, tiêu đề dưới, khung thông tin bài báo (nguồn, thời gian, nhãn) ở dưới cùng; 2 tab *Trong Ninh Bình* / *Ngoài Ninh Bình*, lọc chủ đề, tìm kiếm.
+- **Thêm link**: bấm **＋ Thêm link** trên trang → gửi qua GitHub Issue → tự lên trang.
+- **Cập nhật ngay**: bấm **⟳ Cập nhật**, không phải chờ lịch.
+
+Trang live: `https://hoangpp1512.github.io/Tin-QS-DONGVAN/`
+
+## Cấu trúc
+
+```
+app_tin.py                       # lấy tin, tạo dist/index.html
+them_link.py                     # đọc link từ Issue, ghi vào links.txt
+links.txt                        # danh sách link tự thêm
+.github/workflows/main.yml       # lịch cập nhật + deploy
+.github/workflows/themlink.yml   # xử lý khi có Issue [Link]
+```
+
+## Thiết lập ban đầu (đã có sẵn trên GitHub)
+
+1. Repo **Public**: `hoangpp1512/Tin-QS-DONGVAN`.
+2. Workflow: `.github/workflows/main.yml` và `.github/workflows/themlink.yml`.
+3. **Settings → Pages → Source: GitHub Actions**.
+4. **Actions → Cap nhat tin → Run workflow** (hoặc tự chạy khi push/sửa `app_tin.py`).
+
+## Nguồn trực tiếp Ninh Bình
+
+`app_tin.py` tự lấy bài mới từ 3 trang (đưa vào nhóm **Trong Ninh Bình**):
+
+| Nguồn | Trang | Lấy gì |
+|---|---|---|
+| Cổng TTĐT phường Đồng Văn | `dongvan.ninhbinh.gov.vn` | 24 bài mới, ảnh `og:image`, ngày đăng |
+| Báo Ninh Bình | `baoninhbinh.org.vn` | 80 bài mới, ảnh trong bài, giờ đăng từ URL |
+| Cổng TTĐT tỉnh Ninh Bình | `ninhbinh.gov.vn` | 36 bài mới (bỏ mục trong nước – quốc tế), ảnh `og:image`, ngày `DC.Date` |
+
+- Bài từ 3 nguồn này có **ảnh thật** ở đầu thẻ; trùng tiêu đề với Google News thì ưu tiên bản trực tiếp.
+- Trang Báo Ninh Bình có cookie challenge, `fetch_page()` tự đọc và gửi lại cookie.
+- Riêng tin Google News không kèm ảnh thumbnail trong RSS: thẻ dùng nền đỏ–vàng có tên nguồn thay ảnh; ảnh lỗi cũng tự ẩn về nền này.
+- Muốn đổi số bài mỗi nguồn: sửa `limit` trong `dongvan_items()`, `baoninhbinh_items()`, `ninhbinh_items()`.
+
+## Thêm link báo
+
+1. Trên trang, bấm **＋ Thêm link**.
+2. Dán link, có thể nhập tiêu đề và chọn nhóm.
+3. Bấm **Gửi** → GitHub mở trang tạo Issue (đã điền sẵn) → bấm **Create**.
+4. Workflow tự thêm vào `links.txt`, dựng lại trang và đóng Issue.
+   Khoảng 1–2 phút sau link xuất hiện ở đầu danh sách với nhãn **Tự thêm**.
+
+Chỉ tài khoản **chủ repo / cộng tác viên** mới được chấp nhận, tránh người lạ spam.
+Nếu chưa thấy mục Issues: **Settings → General → Features → Issues** bật lại.
+
+Có thể thêm trực tiếp bằng cách sửa `links.txt` trên GitHub:
+
+```
+https://baoninhbinh.org.vn/bai-viet.html | Tiêu đề bài | local
+```
+
+## Bấm cập nhật ngay (không chờ lịch)
+
+Cần một GitHub token lưu trên trình duyệt:
+
+1. Vào **github.com/settings/personal-access-tokens/new**.
+2. Repository access: **Only select repositories** → chọn repo tin.
+3. Permissions → **Actions: Read and write**.
+4. Tạo token, copy.
+5. Trên trang tin bấm **⚙** → dán token → **Lưu**.
+6. Từ đó bấm **⟳ Cập nhật** là trang tự dựng lại và tải lại sau 1–2 phút.
+
+Token chỉ nằm trong `localStorage` của trình duyệt đó, không nằm trong code.
+Nếu chưa lưu token, nút sẽ mở thẳng trang Actions để bấm **Run workflow**.
+
+## Đổi giờ cập nhật
+
+Sửa trong `.github/workflows/main.yml`:
+
+```yaml
+- cron: "0 */3 * * *"     # 8 lần/ngày, mỗi 3 giờ
+```
+
+- `0 */6 * * *` → 4 lần/ngày.
+- `0 1,13 * * *` → 08:00 và 20:00 giờ Việt Nam.
+
+GitHub có thể chạy trễ 5–20 phút.
+
+## Chạy thử trên máy
+
+```powershell
+$env:TIN_OUT_DIR="dist"
+$env:TIN_NO_NOTIFY="1"
+python app_tin.py
+```
+
+Mở `dist/index.html`.
+
+## Lỗi thường gặp khi bấm ⟳
+
+| Hiện tượng | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| Chỉ mở tab Actions, không tự chạy | Chưa lưu token | Bấm **⚙** → dán token → Lưu |
+| `401` | Token sai/hết hạn | Tạo token mới |
+| `403` | Token thiếu quyền | Cấp **Actions: Read and write** |
+| `404` | Sai tên repo hoặc token không cấp cho repo đó | Kiểm tra `REPO`, cấp lại quyền |
+| `422` | Nhánh mặc định không phải `main` | Bấm **Kiểm tra** ở ⚙ để lấy nhánh đúng |
+| Chạy xong nhưng nội dung cũ | Pages CDN giữ bản cũ 5–10 phút | Đợi, hoặc mở link kèm `?t=...` |
+| Nút không xuất hiện | Chưa cập nhật `app_tin.py` mới | Upload lại file |
+
+Kiểm tra nhanh: **⚙ → Kiểm tra** sẽ hiện tên repo, nhánh mặc định và trạng thái Pages.
+Lưu ý: API trạng thái Pages cần token; nếu chưa lưu token, nó chỉ báo "không đọc được",
+không có nghĩa là Pages đang tắt.
+
+## Lưu ý
+
+- Repo **Public**: Actions miễn phí; ai cũng xem được code (không có dữ liệu nhạy cảm).
+- Trang chỉ tổng hợp tiêu đề và dẫn link về báo gốc; kiểm tra bản quyền ảnh khi đăng lại.
+- Nếu Google tạm chặn IP máy chủ, workflow báo lỗi đỏ; bấm **Re-run**.
+- Trên GitHub Actions, app tự lấy thêm 3 nguồn trực tiếp Ninh Bình; trang live tự cập nhật sau khi push.

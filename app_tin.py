@@ -10,16 +10,38 @@ import re
 import sys
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/125.0 Safari/537.36")
 NOW = datetime.now(timezone.utc)
+VN_TZ = timezone(timedelta(hours=7))
+
+# Nguon truc tiep tai Ninh Binh
+SRC_DONGVAN = "Cổng TTĐT phường Đồng Văn"
+SRC_BAONB = "Báo Ninh Bình"
+SRC_TINH = "Cổng TTĐT tỉnh Ninh Bình"
+DONGVAN_SKIP = {
+    "co-cau-to-chuc", "dang-uy-phuong", "thuong-truc-dang-uy", "van-phong-dang-uy",
+    "uy-ban-kiem-tra", "ban-xay-dung-dang", "uy-ban-mttqvn", "hoi-dong-nhan-dan",
+    "uy-ban-nhan-dan", "lanh-dao-ubnd-phuong", "van-phong-hdnd-va-ubnd",
+    "phong-van-hoa-xa-hoi", "phong-kinh-te", "trung-tam-phuc-vu-hanh-chinh-cong",
+    "doi-quan-ly", "toan-canh", "lich-su-van-hoa", "thang-canh-du-lich",
+    "to-chuc-bo-may-hanh-chinh", "ban-do-hanh-chinh", "dieu-kien-tu-nhien",
+    "thanh-tuu-kinh-te-xa-hoi", "tin-tuc-su-kien", "tin-hoat-dong-cua-tinh",
+    "tin-hoat-dong-ubnd", "tin-hoat-dong-hdnd", "cong-tac-xay-dung-dang",
+    "thu-tuc-hanh-chinh", "quyet-dinh-ban-hanh-tthc", "danh-sach", "van-ban-dieu-hanh",
+    "cai-cach-hanh-chinh", "hoc-tap-lam-theo-tam-guong-bac", "van-hoa-xa-hoi",
+    "y-te-giao-duc", "lich-lam-viec", "lien-he", "gop-y", "hoi-dap", "tim-kiem",
+    "tuyen-dung", "thong-bao", "en",
+}
 
 LOCAL_Q = [
     '"Ninh Bình"',
@@ -127,6 +149,268 @@ def fetch_title(url):
         return ""
 
 
+def clean_text(s):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s or ""))).strip()
+
+
+def _attr(tag, name):
+    m = re.search(r"\b" + name + r"\s*=\s*[\"']([^\"']*)", tag or "", re.I)
+    return html.unescape(m.group(1)) if m else ""
+
+
+def fetch_page(url, timeout=20):
+    """Doc trang HTML, tu vuot cookie challenge (baoninhbinh.org.vn)."""
+    cookie = None
+    last = None
+    for _ in range(2):
+        headers = {"User-Agent": UA, "Accept-Language": "vi,en;q=0.8",
+                   "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+        if cookie:
+            headers["Cookie"] = cookie
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read(2500000)
+                final = r.geturl()
+                ct = r.headers.get("Content-Type", "")
+        except Exception as e:
+            last = e
+            break
+        enc = "utf-8"
+        m = re.search(r"charset=[\"']?([\w-]+)", ct, re.I)
+        if m:
+            enc = m.group(1)
+        else:
+            m2 = re.search(rb"charset=[\"']?([\w-]+)", raw[:5000], re.I)
+            if m2:
+                enc = m2.group(1).decode("ascii", "ignore")
+        text = raw.decode(enc, "ignore")
+        mm = re.search(r'document\.cookie\s*=\s*"([^"]+)"', text)
+        if len(text) < 800 and mm:
+            cookie = mm.group(1).split(";")[0]
+            continue
+        return text, final
+    if last:
+        raise last
+    return "", url
+
+
+def extract_og_image(t):
+    for pat in (
+        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+        r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)',
+    ):
+        m = re.search(pat, t, re.I)
+        if m:
+            return html.unescape(m.group(1)).strip()
+    return ""
+
+
+def extract_published(t):
+    pats = [
+        r'"datePublished"\s*:\s*"([^"]+)"',
+        r"name=['\"]DC\.Date['\"][^>]*content=['\"]([^'\"]+)",
+        r"content=['\"]([^'\"]+)['\"][^>]*name=['\"]DC\.Date['\"]",
+        r'property=["\']article:published_time["\'][^>]*content=["\']([^"\']+)',
+        r'content=["\']([^"\']+)["\'][^>]*property=["\']article:published_time["\']',
+        r'<time[^>]+datetime=["\']([^"\']+)',
+    ]
+    for p in pats:
+        m = re.search(p, t, re.I)
+        if not m:
+            continue
+        s = html.unescape(m.group(1)).strip().replace("\\/", "/")
+        s = re.sub(r"^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})", r"\1T\2:\3:\4", s)
+        try:
+            if len(s) > 10:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=VN_TZ)
+                return dt.astimezone(timezone.utc)
+        except Exception:
+            pass
+        for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(s[:19], fmt).replace(tzinfo=VN_TZ).astimezone(timezone.utc)
+            except Exception:
+                pass
+    return None
+
+
+def article_meta(url, timeout=12):
+    """Lay anh dai dien (og:image) va ngay dang cua bai bao."""
+    try:
+        t, _ = fetch_page(url, timeout=timeout)
+    except Exception:
+        return "", None
+    return extract_og_image(t), extract_published(t)
+
+
+def make_item(title, link, source, image="", dt=None, order=0, direct=True):
+    title = re.sub(r"\s+", " ", title or "").strip()
+    local, mil, topic = classify(title)
+    return dict(title=title, link=link, source=source, image=image or "",
+                ago=(ago(dt) if dt else ("vừa đăng" if direct else "")),
+                ts=(dt.timestamp() if dt else max(0, NOW.timestamp() - order * 1800)),
+                group="local", topic=topic, mil=mil, manual=False,
+                direct=direct)
+
+
+def dongvan_items(limit=24):
+    home, _ = fetch_page("https://dongvan.ninhbinh.gov.vn/")
+    found = {}
+    for m in re.finditer(r'<a\b([^>]*)>(.*?)</a>', home, re.S | re.I):
+        attrs, inner = m.group(1), m.group(2)
+        href = html.unescape(_attr(attrs, "href"))
+        if not href.startswith("https://dongvan.ninhbinh.gov.vn/"):
+            continue
+        path = urllib.parse.urlparse(href).path.strip("/")
+        if not path or "/" in path or path in DONGVAN_SKIP:
+            continue
+        img_tag = re.search(r"<img\b[^>]*>", inner, re.I)
+        img = _attr(img_tag.group(0), "src") if img_tag else ""
+        alt = _attr(img_tag.group(0), "alt") if img_tag else ""
+        text = clean_text(inner)
+        title = ""
+        for cand in (text, _attr(attrs, "title"), alt):
+            if 16 <= len(cand) <= 260:
+                title = cand
+                break
+        if not title:
+            continue
+        rec = found.setdefault(href, dict(title=title, link=href, image="", dt=None,
+                                          order=len(found)))
+        if len(title) > len(rec["title"]) and len(title) <= 260:
+            rec["title"] = title
+        if not rec["image"] and img:
+            rec["image"] = img
+        if rec["dt"] is None:
+            chunk = home[max(0, m.start() - 400):m.end() + 400]
+            dm = re.search(r"post-time[^>]*>\s*(\d{1,2})-(\d{1,2})(?:-(\d{4}))?", chunk)
+            if dm:
+                day, mon = int(dm.group(1)), int(dm.group(2))
+                yr = int(dm.group(3)) if dm.group(3) else NOW.astimezone(VN_TZ).year
+                try:
+                    rec["dt"] = datetime(yr, mon, day, 7, 0, tzinfo=VN_TZ).astimezone(timezone.utc)
+                except Exception:
+                    pass
+    cand = sorted(found.values(), key=lambda r: r["order"])[:limit]
+    if not cand:
+        return []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        metas = list(ex.map(lambda r: article_meta(r["link"]), cand))
+    out = []
+    for rec, (img, dt) in zip(cand, metas):
+        use_dt = dt or rec["dt"]
+        out.append(make_item(rec["title"], rec["link"], SRC_DONGVAN,
+                             img or rec["image"], use_dt, rec["order"]))
+    return out
+
+
+def ninhbinh_items(limit=36):
+    home, _ = fetch_page("https://ninhbinh.gov.vn/")
+    found = {}
+    for m in re.finditer(r'<a\b([^>]*)>(.*?)</a>', home, re.S | re.I):
+        attrs, inner = m.group(1), m.group(2)
+        title = clean_text(inner) or _attr(attrs, "title")
+        if len(title) < 16:
+            continue
+        href = html.unescape(_attr(attrs, "href"))
+        if not href:
+            continue
+        u = urllib.parse.urljoin("https://ninhbinh.gov.vn/", href)
+        p = urllib.parse.urlparse(u)
+        if p.netloc not in ("ninhbinh.gov.vn", "www.ninhbinh.gov.vn"):
+            continue
+        mm = re.match(r"^/([\w-]+)/([\w-]+)-(\d{4,9})$", p.path)
+        if not mm or mm.group(1) == "tin-trong-nuoc-quoc-te":
+            continue
+        found.setdefault(u, dict(title=title, link=u, num=int(mm.group(3))))
+    cand = sorted(found.values(), key=lambda r: -r["num"])[:limit]
+    if not cand:
+        return []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        metas = list(ex.map(lambda r: article_meta(r["link"]), cand))
+    out = []
+    for idx, (rec, (img, dt)) in enumerate(zip(cand, metas)):
+        out.append(make_item(rec["title"], rec["link"], SRC_TINH, img, dt, idx))
+    return out
+
+
+def baoninhbinh_items(limit=80):
+    home, _ = fetch_page("https://baoninhbinh.org.vn/")
+    found = {}
+    for blk in re.findall(r"<article\b[^>]*>(.*?)</article>", home, re.S | re.I):
+        link, title = "", ""
+        for am in re.finditer(r'<a\b([^>]*)>(.*?)</a>', blk, re.S | re.I):
+            h = html.unescape(_attr(am.group(1), "href"))
+            if "baoninhbinh.org.vn/" in h and re.search(r"-\d{12,15}\.html$", h):
+                link = h
+                title = _attr(am.group(1), "title") or clean_text(am.group(2))
+                if title:
+                    break
+        if not link:
+            continue
+        if len(title) < 14:
+            hm = re.search(r"<h[23][^>]*>(.*?)</h[23]>", blk, re.S | re.I)
+            if hm:
+                title = clean_text(hm.group(1))
+        if len(title) < 14:
+            continue
+        im = re.search(r"<img\b[^>]*>", blk, re.I)
+        img = _attr(im.group(0), "src") if im else ""
+        if img.startswith("/"):
+            img = "https://baoninhbinh.org.vn" + img
+        dt = None
+        dm = re.search(r"-(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{3})\.html$", link)
+        if dm:
+            yy, mo, dd, hh, mi, ss = [int(x) for x in dm.groups()[:6]]
+            try:
+                dt = datetime(2000 + yy, mo, dd, hh, mi, ss, tzinfo=VN_TZ).astimezone(timezone.utc)
+            except Exception:
+                dt = None
+        prev = found.get(link)
+        if prev is None or (dt and (prev["dt"] is None or dt > prev["dt"])):
+            found[link] = dict(title=title, link=link, image=img, dt=dt)
+    cand = sorted(found.values(),
+                  key=lambda r: -(r["dt"].timestamp() if r["dt"] else 0))[:limit]
+    missing = [r for r in cand if not r["image"]]
+    if missing:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            metas = list(ex.map(lambda r: article_meta(r["link"]), missing))
+        for r, (img, _dt) in zip(missing, metas):
+            if img:
+                r["image"] = img
+    return [make_item(r["title"], r["link"], SRC_BAONB, r["image"], r["dt"], idx)
+            for idx, r in enumerate(cand)]
+
+
+def direct_items():
+    out = []
+    for name, fn in (("dongvan", dongvan_items), ("baoninhbinh", baoninhbinh_items),
+                     ("ninhbinh", ninhbinh_items)):
+        try:
+            got = fn()
+        except Exception as e:
+            print("  ! nguon %s: %s" % (name, e))
+            got = []
+        print("  + %-11s %d tin" % (name, len(got)))
+        out += got
+    return out
+
+
+def fetch_link_meta(url):
+    """Lay title + og:image cua link tu them."""
+    try:
+        t, _ = fetch_page(url, timeout=12)
+        m = re.search(r"<title[^>]*>(.*?)</title>", t, re.S | re.I)
+        title = clean_text(m.group(1))[:200] if m else ""
+        return title, extract_og_image(t)
+    except Exception:
+        return "", ""
+
+
 def manual_items():
     """Doc links.txt: moi dong  URL | Tieu de (tuy chon) | local/national (tuy chon)."""
     path = os.path.join(HERE, "links.txt")
@@ -142,7 +426,12 @@ def manual_items():
             url = parts[0]
             if not re.match(r"^https?://", url, re.I):
                 continue
-            title = parts[1] if len(parts) > 1 and parts[1] else fetch_title(url)
+            image = ""
+            title = parts[1] if len(parts) > 1 and parts[1] else ""
+            if not title or not image:
+                t, image = fetch_link_meta(url)
+                if not title:
+                    title = t
             if not title:
                 title = urllib.parse.urlparse(url).netloc
             hint = parts[2].lower() if len(parts) > 2 else ""
@@ -152,9 +441,9 @@ def manual_items():
             else:
                 group = "local" if local else "national"
             host = urllib.parse.urlparse(url).netloc.replace("www.", "")
-            out.append(dict(title=title, link=url, source=host, ago="vừa thêm",
-                            ts=NOW.timestamp(), group=group, topic=topic,
-                            mil=mil or True, manual=True))
+            out.append(dict(title=title, link=url, source=host, image=image,
+                            ago="vừa thêm", ts=NOW.timestamp(), group=group,
+                            topic=topic, mil=mil or True, manual=True, direct=False))
     return out
 
 
@@ -251,18 +540,35 @@ main{max-width:1060px;margin:0 auto;padding:16px 18px 70px}
 .chip{border:1px solid var(--line);background:#fff;color:#6d5549;border-radius:20px;
 padding:5px 12px;font:600 12.5px inherit;cursor:pointer}
 .chip.on{background:var(--red);border-color:var(--red);color:#fff}
-.meta{font-size:12px;color:var(--muted);margin-bottom:10px;display:flex;gap:14px;flex-wrap:wrap}
-.card{background:#fff;border:1px solid var(--line);border-left:4px solid #dfcdb7;
-border-radius:11px;padding:13px 15px;margin-bottom:11px;transition:.14s}
-.card:hover{border-left-color:var(--red);box-shadow:0 8px 20px rgba(90,20,10,.07)}
-.card a{color:#22120f;text-decoration:none;font-weight:650;font-size:16px;line-height:1.4;display:block}
-.card a:hover{color:var(--red2)}
-.row{margin-top:7px;display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--muted);align-items:center}
+.meta{font-size:12px;color:var(--muted);margin-bottom:12px;display:flex;gap:14px;flex-wrap:wrap}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px;align-items:stretch}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;
+display:flex;flex-direction:column;min-width:0;transition:.16s}
+.card:hover{border-color:#e2cdb2;box-shadow:0 10px 24px rgba(90,20,10,.1);transform:translateY(-2px)}
+.thumb{position:relative;display:block;aspect-ratio:16/10;background:#3a0a0f;overflow:hidden}
+.thumb .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+text-align:center;padding:14px;background:
+radial-gradient(circle at 25% 18%,rgba(240,196,84,.38),transparent 46%),
+radial-gradient(circle at 82% 86%,rgba(198,26,32,.55),transparent 55%),
+linear-gradient(135deg,#5b0d12,#240507);color:#ffe2a0;font:700 12.5px/1.32 "Segoe UI",system-ui,Arial,sans-serif;
+letter-spacing:.4px;text-transform:uppercase}
+.thumb .ph::before{content:"★";display:block;font-size:22px;line-height:1;color:var(--gold);margin-bottom:6px}
+.thumb .ph span{display:block;max-width:88%}
+.thumb img{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:cover;display:block;background:#eee}
+.card .body{display:flex;flex-direction:column;gap:10px;padding:11px 12px 12px;flex:1;min-width:0}
+.card a.title{color:#22120f;text-decoration:none;font-weight:700;font-size:14.6px;line-height:1.42;
+display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;min-height:42px}
+.card a.title:hover{color:var(--red2)}
 .tag{border-radius:20px;padding:1px 9px;border:1px solid #efd9a8;background:#fdf4de;color:#8a5a06}
 .tag.qp{background:#fdeaea;border-color:#f0c4c4;color:#951820}
 .tag.new{background:#e8f6e9;border-color:#bfe0c0;color:#1d6b28}
-.tag.src{background:#f1f1f4;border-color:#dfdfe6;color:#575768}
-.empty{background:#fff;border:1px dashed var(--line);border-radius:12px;padding:36px;text-align:center;color:var(--muted)}
+.info{margin-top:auto;background:#faf5ec;border:1px solid #efe2cf;border-radius:8px;padding:7px 8px;
+display:flex;gap:5px 6px;flex-wrap:wrap;align-items:center;font-size:11px;line-height:1.3;color:var(--muted)}
+.info .time{white-space:nowrap}
+.info .tag{font-size:10.5px;padding:0 7px;line-height:1.55}
+.info .tag.src{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+background:#f3e7d2;border-color:#e8d5b2;color:#6d4412}
+.empty{grid-column:1/-1;background:#fff;border:1px dashed var(--line);border-radius:12px;padding:36px;text-align:center;color:var(--muted)}
 footer{max-width:1060px;margin:0 auto;padding:0 18px 40px;font-size:11.5px;color:var(--muted)}
 footer a{color:var(--muted)}
 .btn{border:1px solid #f0d9b4;background:#fff8ec;color:var(--red);border-radius:10px;
@@ -286,12 +592,17 @@ border-radius:9px;font:14px inherit;background:#fff;color:var(--ink)}
 background:#26120f;color:#ffe9c9;padding:11px 16px;border-radius:10px;font-size:13px;
 opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-align:center}
 .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
-@media(max-width:560px){h1{font-size:18px}.card a{font-size:15px}.tabs button{padding:7px 10px;font-size:12.5px}}
+@media(max-width:560px){h1{font-size:18px}.tabs button{padding:7px 10px;font-size:12.5px}
+ main{padding:12px 12px 50px}#list{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .card .body{padding:9px 9px 10px;gap:8px}.card a.title{font-size:13px;line-height:1.38;min-height:36px;-webkit-line-clamp:4}
+ .info{padding:6px;font-size:10px;gap:4px 5px}.info .tag{font-size:9.5px;padding:0 5px}
+ .thumb .ph{font-size:10.5px;padding:8px}.thumb .ph::before{font-size:16px}}
+@media(max-width:340px){#list{grid-template-columns:1fr}}
 </style></head><body>
 <header><div class="hd">
 <div class="k">Page Quân sự – Phường Đồng Văn</div>
 <h1>Tin mới đáng đăng</h1>
-<div class="sub">Cập nhật __TIME__ &nbsp;•&nbsp; __TOTAL__ tin &nbsp;•&nbsp; nguồn Google News (tiếng Việt)</div>
+<div class="sub">Cập nhật __TIME__ &nbsp;•&nbsp; __TOTAL__ tin &nbsp;•&nbsp; Google News + nguồn Ninh Bình</div>
 <div class="tools">
   <div class="search">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7a6459" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
@@ -315,7 +626,7 @@ opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-ali
 
 <footer>
   Dữ liệu tổng hợp tự động, chỉ để chọn bài. Kiểm tra lại nội dung và bản quyền ảnh trước khi đăng.<br>
-  Nguồn: Google News VN • Cổng TTĐT phường Đồng Văn • Báo Ninh Bình • Báo Quân đội nhân dân.
+  Nguồn: Google News VN • Cổng TTĐT phường Đồng Văn • Báo Ninh Bình • Cổng TTĐT tỉnh Ninh Bình • Báo Quân đội nhân dân.
 </footer>
 
 <div class="modal" id="mAdd"><div class="box">
@@ -373,12 +684,16 @@ function chipHtml(){
   const items = [["uu-tien","Ưu tiên QP"],["all","Tất cả"]].concat(Object.entries(TOPIC_LABEL));
   chipsEl.innerHTML = items.map(([k,v])=>`<button class="chip ${topic===k?"on":""}" data-t="${k}">${v}</button>`).join("");
 }
+function esc(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
 function render(){
   const q = text.trim().toLowerCase();
   const rows = DATA.filter(d =>
     d.group === group &&
     (topic === "all" || (topic === "uu-tien" ? d.mil : d.topic === topic)) &&
-    (!q || d.title.toLowerCase().includes(q) || d.source.toLowerCase().includes(q))
+    (!q || d.title.toLowerCase().includes(q) || (d.source||"").toLowerCase().includes(q))
   );
   document.getElementById("count").textContent =
     rows.length + " tin" + (topic==="uu-tien" ? " quân sự – quốc phòng" :
@@ -386,14 +701,24 @@ function render(){
   if(!rows.length){ listEl.innerHTML = '<div class="empty">Không có tin phù hợp. Thử bỏ bộ lọc hoặc từ khóa khác.</div>'; return; }
   listEl.innerHTML = rows.map(d=>{
     const isNew = d.manual || (d.ts && (Date.now()/1000 - d.ts) < 43200);
+    const link = esc(d.link);
+    const source = esc(d.source || "Tin mới");
+    const img = d.image
+      ? `<img src="${esc(d.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`
+      : "";
     return `<article class="card">
-      <a href="${d.link}" target="_blank" rel="noopener">${d.title}</a>
-      <div class="row">
-        <span class="tag src">${d.source||"Nguồn"}</span>
-        <span>${d.manual?"vừa thêm":(d.ago||"")}</span>
-        ${d.manual?'<span class="tag new">Tự thêm</span>':(isNew?'<span class="tag new">Mới</span>':"")}
-        ${d.mil?'<span class="tag qp">Quân sự – QP</span>':""}
-        ${d.topic!=="hoat-dong"?'<span class="tag">'+(TOPIC_LABEL[d.topic]||"")+'</span>':""}
+      <a class="thumb" href="${link}" target="_blank" rel="noopener" tabindex="-1" aria-hidden="true">
+        <span class="ph"><span>${source}</span></span>${img}
+      </a>
+      <div class="body">
+        <a class="title" href="${link}" target="_blank" rel="noopener">${esc(d.title)}</a>
+        <div class="info">
+          <span class="tag src">${source}</span>
+          <span class="time">${esc(d.manual ? "vừa thêm" : (d.ago || ""))}</span>
+          ${d.manual ? '<span class="tag new">Tự thêm</span>' : (isNew ? '<span class="tag new">Mới</span>' : "")}
+          ${d.mil ? '<span class="tag qp">Quân sự – QP</span>' : ""}
+          ${d.topic !== "hoat-dong" ? '<span class="tag">' + esc(TOPIC_LABEL[d.topic] || "") + '</span>' : ""}
+        </div>
       </div>
     </article>`;
   }).join("");
@@ -524,16 +849,33 @@ document.getElementById("btnTest").onclick = async ()=>{
   if(!REPO){ info.textContent = "Chưa cấu hình repo."; return; }
   info.textContent = "Đang kiểm tra…";
   try{
-    const r = await fetch(`https://api.github.com/repos/${REPO}`, {headers:{Accept:"application/vnd.github+json"}});
+    const token = localStorage.getItem("tin_gh_token");
+    const headers = {Accept: "application/vnd.github+json"};
+    if(token) headers.Authorization = "Bearer " + token;
+
+    const r = await fetch(`https://api.github.com/repos/${REPO}`, {headers});
     if(!r.ok){ info.textContent = "Không truy cập được repo (HTTP " + r.status + ")."; return; }
     const j = await r.json();
-    localStorage.setItem("tin_branch", j.default_branch || "main");
-    let pages = "Pages: chưa bật";
+    const branch = j.default_branch || "main";
+    localStorage.setItem("tin_branch", branch);
+
+    let pages = "Pages: cần token để kiểm tra";
     try{
-      const p = await fetch(`https://api.github.com/repos/${REPO}/pages`, {headers:{Accept:"application/vnd.github+json"}});
-      if(p.ok){ const pj = await p.json(); pages = "Pages: " + (pj.status || "đã bật"); }
+      const p = await fetch(`https://api.github.com/repos/${REPO}/pages`, {headers});
+      if(p.ok){
+        const pj = await p.json();
+        const st = pj.status === "built" ? "đã build" : (pj.status || "đã bật");
+        pages = "Pages: " + st + (pj.html_url ? " • " + pj.html_url : "");
+      } else if(p.status === 404){
+        pages = token
+          ? "Pages: chưa bật (404)"
+          : "Pages: không đọc được vì thiếu token";
+      } else if(p.status === 403){
+        pages = "Pages: token thiếu quyền đọc Pages";
+      }
     }catch(e){}
-    info.textContent = "Repo OK • nhánh mặc định: " + (j.default_branch || "?") + " • " + pages;
+
+    info.textContent = "Repo OK • nhánh: " + branch + " • " + pages;
   }catch(e){
     info.textContent = "Lỗi kết nối: " + e.message;
   }
@@ -564,14 +906,30 @@ def main():
     if not items:
         print("Khong co tin. Kiem tra mang.")
         return 1
-    data = [dict(title=i["clean"], link=i["link"], source=i["source"],
-                 ago=i["ago"], ts=i["ts"], group=i["group"],
-                 topic=i["topic"], mil=i["mil"], manual=False) for i in items]
+    print("Dang lay nguon truc tiep Ninh Binh...")
+    direct = direct_items()
+    manual = manual_items()
 
-    # link do nguoi dung tu gui (links.txt) luon nam tren dau
-    have = {d["link"] for d in data}
-    manual = [m for m in manual_items() if m["link"] not in have]
-    data = manual + data
+    # thu tu: link tu them -> nguon truc tiep + Google News (moi nhat truoc)
+    have = {m["link"] for m in manual}
+    seen_titles = {strip_accents(m["title"])[:90] for m in manual}
+    rest = []
+    for it in direct + items:
+        title = it.get("clean") or it.get("title") or ""
+        if not title:
+            continue
+        key = strip_accents(title)[:90]
+        if it["link"] in have or key in seen_titles:
+            continue
+        have.add(it["link"])
+        seen_titles.add(key)
+        rest.append(dict(title=title, link=it["link"], source=it.get("source", ""),
+                         image=it.get("image", ""), ago=it.get("ago", ""),
+                         ts=it.get("ts", 0), group=it["group"],
+                         topic=it.get("topic", "hoat-dong"), mil=it.get("mil", False),
+                         manual=False, direct=bool(it.get("direct"))))
+    rest.sort(key=lambda x: -(x["ts"] or 0))
+    data = manual + rest
 
     out_dir = os.environ.get("TIN_OUT_DIR") or HERE
     os.makedirs(out_dir, exist_ok=True)
