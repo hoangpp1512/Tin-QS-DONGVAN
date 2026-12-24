@@ -5,7 +5,7 @@ Trang tin tự cập nhật, chạy trên GitHub, không cần bật máy tính.
 - **Nguồn**: Google News tiếng Việt + 3 nguồn trực tiếp Ninh Bình (Cổng TTĐT phường Đồng Văn, Báo Ninh Bình, Cổng TTĐT tỉnh Ninh Bình) + link bạn tự thêm.
 - **Tự cập nhật**: mỗi 3 giờ (8 lần/ngày, giờ Việt Nam).
 - **Giao diện**: header có logo + dòng **NEWS - Cập nhật giờ - ngày/tháng/năm**; lưới thẻ — ảnh trên, tiêu đề dưới, khung thông tin bài báo (nguồn, thời gian, nhãn) ở dưới cùng; các tab *Trong Ninh Bình* / *Ngoài Ninh Bình* / *Ưu tiên đăng*, lọc chủ đề, tìm kiếm.
-- **Tích chọn ưu tiên đăng**: đăng nhập (tk/mk `admin` / `admin`), tích ô **Ưu tiên** trên thẻ bài — bài chuyển vào tab **Ưu tiên đăng** để thủ trưởng/người viết ưu tiên xử lý.
+- **Tích chọn ưu tiên đăng**: đăng nhập (tk/mk `admin` / `admin`), tích ô **Ưu tiên** trên thẻ bài — bài chuyển vào tab **Ưu tiên đăng** để thủ trưởng/người viết ưu tiên xử lý. Danh sách được **lưu lên GitHub** (`uu_tien.json`) để đồng bộ giữa các thiết bị.
 - **Thêm link**: bấm **＋ Thêm link** trên trang → gửi qua GitHub Issue → tự lên trang.
 - **Cập nhật ngay**: bấm **⟳ Cập nhật**, không phải chờ lịch.
 
@@ -16,6 +16,7 @@ Trang live: `https://hoangpp1512.github.io/Tin-QS-DONGVAN/`
 ```
 app_tin.py                       # lấy tin, tạo dist/index.html
 LogoPDongVan@4x.png              # logo hiển thị trên header (tự copy vào dist)
+uu_tien.json                     # danh sách bài ưu tiên đăng (tự ghi qua GitHub API)
 them_link.py                     # đọc link từ Issue, ghi vào links.txt
 links.txt                        # danh sách link tự thêm
 .github/workflows/main.yml       # lịch cập nhật + deploy
@@ -56,8 +57,19 @@ Dành cho thủ trưởng xem tổng quan và chọn bài cần ưu tiên viết
 1. Bấm **Đăng nhập** ở thanh công cụ → nhập tài khoản `admin`, mật khẩu `admin`. (Đăng nhập chỉ để khóa thao tác tích chọn phía trình duyệt, không phải bảo mật máy chủ.)
 2. Trên mỗi thẻ bài có ô **Ưu tiên** ở góc ảnh — tích vào bài cần ưu tiên.
 3. Bài được tích có nhãn **Ưu tiên đăng** và tự xuất hiện trong tab **Ưu tiên đăng** (kèm nút *Sao chép danh sách* và *Bỏ chọn tất cả* khi đã đăng nhập).
-4. Danh sách ưu tiên lưu trong trình duyệt (`localStorage`) nên giữ nguyên khi tải lại trang; bỏ tích để gỡ khỏi danh sách ưu tiên.
+4. Danh sách ưu tiên được lưu trong trình duyệt (`localStorage`) và **tự ghi lên GitHub** vào file `uu_tien.json` ở nhánh chính, nên máy/trình duyệt khác mở trang sẽ tự tải danh sách mới. Bỏ tích để gỡ khỏi danh sách ưu tiên.
 5. Muốn bỏ chọn hàng loạt: vào tab **Ưu tiên đăng** → **Bỏ chọn tất cả**. Bấm **Thoát (admin)** để đăng xuất.
+
+### Đồng bộ lên GitHub
+
+- Để ghi danh sách lên GitHub, bấm **⚙** trên trình duyệt dùng để tích và dán GitHub token (token chỉ lưu trên trình duyệt đó):
+  - Fine-grained token: chọn đúng repo, cấp quyền **Contents: Read and write** (bắt buộc để lưu danh sách ưu tiên) và **Actions: Read and write** (nếu muốn bấm **⟳ Cập nhật**).
+  - Classic token: cần quyền **repo** + **workflow**.
+- Mỗi lần tích/bỏ tích, trang ghi `uu_tien.json` qua GitHub Contents API. Trạng thái hiện cạnh số tin: *Đang lưu lên GitHub…* → *Đã đồng bộ GitHub lúc HH:MM*; nếu lỗi sẽ báo đỏ (kiểm tra token/quyền ở **⚙**).
+- Chưa cấu hình token: vẫn tích được nhưng chỉ lưu tạm trên máy đó (báo *Chưa lưu GitHub*), không đồng bộ sang thiết bị khác.
+- Nút **↻ Đồng bộ** trong tab **Ưu tiên đăng** tải ngay danh sách mới nhất từ GitHub. Trang cũng tự đồng bộ khi quay lại tab hoặc mỗi 60 giây.
+- Khi hai thiết bị cùng sửa, danh sách được gộp theo từng bài; bài đã bỏ có đánh dấu `removed` để máy cũ không tự thêm lại.
+- Cấu trúc `uu_tien.json`: `picks` (bài đang ưu tiên, kèm tiêu đề/nguồn/ảnh để vẫn hiện khi bài rời trang) và `removed` (mốc thời gian các bài đã bỏ).
 
 ## Thêm link báo
 
@@ -76,15 +88,15 @@ Có thể thêm trực tiếp bằng cách sửa `links.txt` trên GitHub:
 https://baoninhbinh.org.vn/bai-viet.html | Tiêu đề bài | local
 ```
 
-## Bấm cập nhật ngay (không chờ lịch)
+## Cấu hình GitHub token (⚙)
 
-Cần một GitHub token lưu trên trình duyệt:
+Dùng cho cả **Cập nhật ngay** và **lưu danh sách Ưu tiên đăng lên GitHub**:
 
 1. Vào **github.com/settings/personal-access-tokens/new**.
 2. Repository access: **Only select repositories** → chọn repo tin.
-3. Permissions → **Actions: Read and write**.
+3. Permissions → **Contents: Read and write** (lưu danh sách ưu tiên) và **Actions: Read and write** (cập nhật ngay).
 4. Tạo token, copy.
-5. Trên trang tin bấm **⚙** → dán token → **Lưu**.
+5. Trên trang tin bấm **⚙** → dán token → **Lưu**. Nếu đang có bài ưu tiên chưa lưu GitHub, trang sẽ tự đẩy lên ngay.
 6. Từ đó bấm **⟳ Cập nhật** là trang tự dựng lại và tải lại sau 1–2 phút.
 
 Token chỉ nằm trong `localStorage` của trình duyệt đó, không nằm trong code.
@@ -119,7 +131,7 @@ Mở `dist/index.html`.
 |---|---|---|
 | Chỉ mở tab Actions, không tự chạy | Chưa lưu token | Bấm **⚙** → dán token → Lưu |
 | `401` | Token sai/hết hạn | Tạo token mới |
-| `403` | Token thiếu quyền | Cấp **Actions: Read and write** |
+| `403` | Token thiếu quyền | Cấp **Actions: Read and write** (và **Contents: Read and write** nếu lưu ưu tiên) |
 | `404` | Sai tên repo hoặc token không cấp cho repo đó | Kiểm tra `REPO`, cấp lại quyền |
 | `422` | Nhánh mặc định không phải `main` | Bấm **Kiểm tra** ở ⚙ để lấy nhánh đúng |
 | Chạy xong nhưng nội dung cũ | Pages CDN giữ bản cũ 5–10 phút | Đợi, hoặc mở link kèm `?t=...` |

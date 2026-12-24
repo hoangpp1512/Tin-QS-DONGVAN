@@ -814,7 +814,11 @@ main{max-width:1060px;margin:0 auto;padding:16px 18px 70px}
 .chip{border:1px solid var(--line);background:#fff;color:#6d5549;border-radius:20px;
 padding:5px 12px;font:600 12.5px inherit;cursor:pointer}
 .chip.on{background:var(--red);border-color:var(--red);color:#fff}
-.meta{font-size:12px;color:var(--muted);margin-bottom:12px;display:flex;gap:14px;flex-wrap:wrap}
+.meta{font-size:12px;color:var(--muted);margin-bottom:12px;display:flex;gap:10px 14px;flex-wrap:wrap;align-items:center}
+.syncinfo{font-size:12px;color:var(--muted)}
+.syncinfo.ok{color:#1d6b28}
+.syncinfo.warn{color:#8a5a06}
+.syncinfo.err{color:#a5121b}
 #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px;align-items:stretch}
 .card{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;
 display:flex;flex-direction:column;min-width:0;transition:.16s}
@@ -912,6 +916,8 @@ opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-ali
 <main>
   <div class="chips" id="chips"></div>
   <div class="meta"><span id="count"></span><span>Bấm tiêu đề để mở bài gốc</span>
+    <span id="syncInfo" class="syncinfo" style="display:none"></span>
+    <button class="btn mini" id="btnSyncUu" style="display:none" title="Tải lại danh sách ưu tiên mới nhất từ GitHub">↻ Đồng bộ</button>
     <button class="btn mini" id="btnCopyUu" style="display:none">Sao chép danh sách</button>
     <button class="btn mini" id="btnClearUu" style="display:none">Bỏ chọn tất cả</button>
   </div>
@@ -943,15 +949,15 @@ opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-ali
 </div></div>
 
 <div class="modal" id="mCfg"><div class="box">
-  <h3>Cập nhật ngay</h3>
-  <p>Dán GitHub token (quyền <b>Actions: Read and write</b>) để bấm cập nhật không cần chờ 6 giờ.
+  <h3>Cài đặt GitHub</h3>
+  <p>Dán GitHub token để bấm <b>Cập nhật ngay</b> không cần chờ lịch và <b>lưu danh sách Ưu tiên đăng lên GitHub</b> để đồng bộ giữa các thiết bị.
      Token chỉ lưu trên trình duyệt này.</p>
   <label class="field"><span>GitHub token</span>
     <input id="cfgToken" type="password" placeholder="github_pat_..."></label>
   <p id="cfgInfo" style="font-size:12px;color:#6d5549;margin:0 0 10px"></p>
   <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank"
-        rel="noopener">Tạo token mới</a> — chọn đúng repo, mục Actions: Read and write.
-     Token classic thì cần quyền <b>repo</b> + <b>workflow</b>.</p>
+        rel="noopener">Tạo token mới</a> — chọn đúng repo, cấp quyền <b>Contents: Read and write</b> (lưu danh sách ưu tiên)
+     và <b>Actions: Read and write</b> (cập nhật ngay). Token classic thì cần quyền <b>repo</b> + <b>workflow</b>.</p>
   <div class="actions">
     <button class="btn ghost" style="color:#6d5549;border-color:#e3d3be" id="btnTest">Kiểm tra</button>
     <button class="btn ghost" style="color:#6d5549;border-color:#e3d3be" data-close="mCfg">Đóng</button>
@@ -961,7 +967,7 @@ opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-ali
 
 <div class="modal" id="mLogin"><div class="box">
   <h3>Đăng nhập</h3>
-  <p>Đăng nhập để tích chọn các bài cần <b>ưu tiên viết và đăng</b>.</p>
+  <p>Đăng nhập để tích chọn các bài cần <b>ưu tiên viết và đăng</b>. Để đồng bộ danh sách lên GitHub, cấu hình token ở nút ⚙.</p>
   <label class="field"><span>Tài khoản</span>
     <input id="lgUser" type="text" placeholder="admin" autocomplete="username"></label>
   <label class="field"><span>Mật khẩu</span>
@@ -983,9 +989,13 @@ const TOPIC_LABEL = {"tuyen-quan":"Tuyển quân", "chinh-sach":"Chính sách", 
   "an-ninh":"An ninh – QP", "hoat-dong":"Hoạt động"};
 let group = "local", topic = "uu-tien", text = "";
 const PICK_KEY = "tin_uu_tien_v1";
+const PICKS_FILE = "uu_tien.json";
 const AUTH_KEY = "tin_auth_v1";
 const ADMIN_USER = "admin", ADMIN_PASS = "admin";
-let picks = [], authed = false, pendingPick = "";
+let picks = [], tombstones = {}, maxSeen = 0, stateRev = 0;
+let authed = false, pendingPick = "";
+let syncState = "idle", syncMsg = "", lastPull = 0, lastSyncAt = 0;
+let syncChain = Promise.resolve();
 
 const listEl = document.getElementById("list");
 const chipsEl = document.getElementById("chips");
@@ -993,22 +1003,292 @@ const countEl = document.getElementById("count");
 const btnLogin = document.getElementById("btnLogin");
 const btnCopyUu = document.getElementById("btnCopyUu");
 const btnClearUu = document.getElementById("btnClearUu");
+const btnSyncUu = document.getElementById("btnSyncUu");
+const syncInfo = document.getElementById("syncInfo");
 
-function loadPicks(){
+/* ---------------- du lieu uu tien + dong bo GitHub ---------------- */
+function ghToken(){ return localStorage.getItem("tin_gh_token") || ""; }
+function normalizePick(p){
+  if(!p || typeof p !== "object") return null;
+  if(typeof p.link !== "string" || !/^https?:\/\//i.test(p.link)) return null;
+  if(typeof p.title !== "string" || !p.title.trim()) return null;
+  const ts = Number(p.ts);
+  return {
+    link:p.link, title:p.title, source:String(p.source || ""),
+    image:String(p.image || ""), group:p.group === "national" ? "national" : "local",
+    topic:String(p.topic || "hoat-dong"), mil:!!p.mil,
+    ts:isFinite(ts) && ts > 0 ? ts : 0, ago:String(p.ago || ""),
+    manual:!!p.manual, direct:!!p.direct, pickedAt:Number(p.pickedAt) || 0
+  };
+}
+function normalizeState(obj){
+  const arr = Array.isArray(obj) ? obj : (obj && Array.isArray(obj.picks) ? obj.picks : []);
+  const seen = new Set(), list = [];
+  for(const raw of arr){
+    const p = normalizePick(raw);
+    if(!p || seen.has(p.link)) continue;
+    seen.add(p.link); list.push(p);
+  }
+  const removed = {};
+  if(obj && !Array.isArray(obj) && obj.removed && typeof obj.removed === "object"){
+    for(const k of Object.keys(obj.removed)){
+      const v = Number(obj.removed[k]);
+      if(/^https?:\/\//i.test(k) && isFinite(v) && v > 0) removed[k] = v;
+    }
+  }
+  return {picks:list, removed:removed};
+}
+function pruneRemoved(removed, list){
+  const links = new Set(list.map(p => p.link));
+  return Object.keys(removed)
+    .filter(k => !links.has(k))
+    .sort((a,b) => removed[b] - removed[a])
+    .slice(0, 300)
+    .reduce((o,k) => { o[k] = removed[k]; return o; }, {});
+}
+function mergeStates(a, b){
+  const removed = {};
+  for(const src of [a && a.removed, b && b.removed]){
+    if(!src) continue;
+    for(const k of Object.keys(src)){
+      const ts = Number(src[k]) || 0;
+      if(ts > 0 && (!removed[k] || ts > removed[k])) removed[k] = ts;
+    }
+  }
+  const byLink = new Map();
+  for(const src of [a && a.picks, b && b.picks]){
+    if(!src) continue;
+    for(const p of src){
+      const prev = byLink.get(p.link);
+      if(!prev || (p.pickedAt || 0) > (prev.pickedAt || 0)) byLink.set(p.link, p);
+    }
+  }
+  const out = [];
+  for(const p of byLink.values()){
+    const rm = removed[p.link] || 0;
+    if((p.pickedAt || 0) >= rm) out.push(p);
+  }
+  out.sort((x,y) => (y.pickedAt || 0) - (x.pickedAt || 0));
+  return {picks:out, removed:pruneRemoved(removed, out)};
+}
+function trackSeen(st){
+  if(!st) return;
+  for(const p of (st.picks || [])) if(p.pickedAt > maxSeen) maxSeen = p.pickedAt;
+  for(const k of Object.keys(st.removed || {})) if(st.removed[k] > maxSeen) maxSeen = st.removed[k];
+}
+function nextTick(){
+  const t = Math.max(Date.now(), maxSeen + 1);
+  maxSeen = t;
+  return t;
+}
+function loadLocalState(){
   try{
-    const arr = JSON.parse(localStorage.getItem(PICK_KEY) || "[]");
-    return Array.isArray(arr) ? arr.filter(x => x && x.link && x.title) : [];
-  }catch(e){ return []; }
+    const raw = localStorage.getItem(PICK_KEY);
+    if(!raw) return null;
+    const obj = JSON.parse(raw);
+    const st = normalizeState(obj);
+    if(Array.isArray(obj)){
+      let t = Date.now();
+      st.picks.forEach(p => { if(!p.pickedAt) p.pickedAt = ++t; });
+    }
+    trackSeen(st);
+    return st;
+  }catch(e){ return null; }
 }
-function savePicks(){
-  try{ localStorage.setItem(PICK_KEY, JSON.stringify(picks)); }catch(e){}
+function saveLocal(){
+  try{ localStorage.setItem(PICK_KEY, JSON.stringify({v:2, picks:picks, removed:tombstones})); }catch(e){}
 }
+function applyState(st){
+  picks = st.picks; tombstones = st.removed;
+  trackSeen(st); saveLocal(); render();
+}
+function stateKey(st){
+  const p = (st.picks || []).slice()
+    .sort((x,y) => x.link < y.link ? -1 : (x.link > y.link ? 1 : 0))
+    .map(x => [x.link, x.title, x.source, x.image, x.group, x.topic, x.mil, x.ts, x.ago, x.manual, x.direct, x.pickedAt]);
+  const r = Object.keys(st.removed || {}).sort().map(k => [k, st.removed[k]]);
+  return JSON.stringify([p, r]);
+}
+function sameState(a, b){ return stateKey(a) === stateKey(b); }
+
+function ghHint(status){
+  if(status === 401) return "token sai hoặc đã hết hạn";
+  if(status === 403) return "token thiếu quyền Contents: Read and write";
+  if(status === 404) return "không thấy repo hoặc token không được cấp cho repo này";
+  if(status === 409) return "xung đột dữ liệu, thử lại";
+  if(status === 422) return "dữ liệu gửi lên không hợp lệ";
+  return "HTTP " + status;
+}
+function b64Encode(str){
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for(let i = 0; i < bytes.length; i += 0x8000){
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+function b64Decode(b64){
+  const bin = atob(String(b64 || "").replace(/\s+/g, ""));
+  const bytes = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+function parsePicksText(text){
+  let obj = {};
+  try{ obj = JSON.parse(text || "{}"); }
+  catch(e){ throw new Error("tệp " + PICKS_FILE + " trên GitHub không hợp lệ"); }
+  return normalizeState(obj);
+}
+async function ghGetRemote(branch, token){
+  const headers = {Accept:"application/vnd.github+json"};
+  if(token) headers.Authorization = "Bearer " + token;
+  const url = `https://api.github.com/repos/${REPO}/contents/${PICKS_FILE}?ref=${encodeURIComponent(branch)}&t=${Date.now()}`;
+  const r = await fetch(url, {headers:headers, cache:"no-store"});
+  if(r.status === 404) return {sha:null, state:{picks:[], removed:{}}, exists:false};
+  if(!r.ok) throw new Error(ghHint(r.status));
+  const j = await r.json();
+  return {sha:j.sha || null, state:parsePicksText(b64Decode(j.content)), exists:true};
+}
+async function ghGetRaw(branch){
+  const url = `https://raw.githubusercontent.com/${REPO}/${encodeURIComponent(branch)}/${PICKS_FILE}?t=${Date.now()}`;
+  const r = await fetch(url, {cache:"no-store"});
+  if(r.status === 404) return {sha:null, state:{picks:[], removed:{}}, exists:false};
+  if(!r.ok) throw new Error(ghHint(r.status));
+  return {sha:null, state:parsePicksText(await r.text()), exists:true};
+}
+function fmtClock(ts){
+  try{ return new Date(ts).toLocaleTimeString("vi-VN", {hour:"2-digit", minute:"2-digit"}); }
+  catch(e){ return ""; }
+}
+function updateSyncUI(){
+  if(!syncInfo || !btnSyncUu) return;
+  if(!REPO){
+    syncInfo.style.display = "none";
+    btnSyncUu.style.display = "none";
+    return;
+  }
+  let text = "", cls = "";
+  if(syncState === "saving") text = "Đang lưu lên GitHub…";
+  else if(syncState === "syncing") text = "Đang đồng bộ GitHub…";
+  else if(syncState === "saved"){
+    text = "Đã đồng bộ GitHub" + (lastSyncAt ? " lúc " + fmtClock(lastSyncAt) : "");
+    cls = "ok";
+  }else if(syncState === "local"){
+    text = "Chưa lưu GitHub — chỉ lưu trên máy này (thiếu token ở ⚙)";
+    cls = "warn";
+  }else if(syncState === "error"){
+    text = "Lỗi GitHub: " + syncMsg;
+    cls = "err";
+  }
+  syncInfo.textContent = text;
+  syncInfo.className = "syncinfo" + (cls ? " " + cls : "");
+  syncInfo.style.display = text ? "" : "none";
+  btnSyncUu.style.display = group === "priority" ? "" : "none";
+  const busy = syncState === "syncing" || syncState === "saving";
+  btnSyncUu.disabled = busy;
+  btnSyncUu.textContent = busy ? "Đang đồng bộ…" : "↻ Đồng bộ";
+}
+function queueSync(reason){
+  if(!REPO) return syncChain;
+  syncState = reason === "save" ? "saving" : "syncing";
+  syncMsg = "";
+  updateSyncUI();
+  syncChain = syncChain.then(() => syncWithGitHub(reason)).catch(e => {
+    syncState = "error";
+    syncMsg = (e && e.message) || "không rõ";
+    updateSyncUI();
+    if(reason === "save" || reason === "pull"){
+      toast("Không đồng bộ được GitHub: " + syncMsg, 8000);
+    }
+  });
+  return syncChain;
+}
+async function syncWithGitHub(reason){
+  if(!REPO) return;
+  lastPull = Date.now();
+  const token = ghToken();
+  const branch = await getBranch();
+  if(!token){
+    syncState = "syncing"; updateSyncUI();
+    const remote = await ghGetRaw(branch);
+    const rev = stateRev;
+    const local = normalizeState({picks:picks, removed:tombstones});
+    if(!remote.exists){
+      const hasLocal = local.picks.length > 0 || Object.keys(local.removed).length > 0;
+      syncState = hasLocal ? "local" : "saved";
+      if(!hasLocal) lastSyncAt = Date.now();
+      if(hasLocal && reason === "save"){
+        toast("Đã lưu trên máy này — chưa có GitHub token để lưu lên GitHub (⚙).", 6500);
+      }
+      updateSyncUI();
+      return;
+    }
+    const merged = mergeStates(remote.state, local);
+    if(stateRev === rev) applyState(merged); else saveLocal();
+    const unsynced = !sameState(merged, remote.state);
+    syncState = unsynced ? "local" : "saved";
+    if(unsynced){
+      if(reason === "save"){
+        toast("Đã lưu trên máy này — chưa có GitHub token để lưu lên GitHub (⚙).", 6500);
+      }
+    }else{
+      lastSyncAt = Date.now();
+    }
+    updateSyncUI();
+    return;
+  }
+  for(let attempt = 0; attempt < 4; attempt++){
+    syncState = reason === "save" ? "saving" : "syncing";
+    updateSyncUI();
+    const rev = stateRev;
+    const remote = await ghGetRemote(branch, token);
+    const local = normalizeState({picks:picks, removed:tombstones});
+    const merged = remote.exists ? mergeStates(remote.state, local)
+                                 : mergeStates(local, {picks:[], removed:{}});
+    const identical = remote.exists && sameState(merged, remote.state);
+    const emptyNew = !remote.exists && merged.picks.length === 0 && Object.keys(merged.removed).length === 0;
+    if(identical || emptyNew){
+      if(stateRev === rev) applyState(merged);
+      lastSyncAt = Date.now();
+      syncState = "saved"; syncMsg = "";
+      updateSyncUI();
+      return;
+    }
+    const content = JSON.stringify({
+      v:2, updated_at:new Date().toISOString(),
+      picks:merged.picks, removed:merged.removed
+    }, null, 1) + "\n";
+    const body = {
+      message:"Cập nhật danh sách ưu tiên đăng (" + merged.picks.length + " bài)",
+      content:b64Encode(content),
+      branch:branch
+    };
+    if(remote.sha) body.sha = remote.sha;
+    const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${PICKS_FILE}`, {
+      method:"PUT",
+      headers:{Authorization:"Bearer " + token, Accept:"application/vnd.github+json", "Content-Type":"application/json"},
+      body:JSON.stringify(body)
+    });
+    if(r.ok){
+      if(stateRev === rev) applyState(merged); else saveLocal();
+      lastSyncAt = Date.now();
+      syncState = "saved"; syncMsg = "";
+      updateSyncUI();
+      if(reason === "save") toast("Đã lưu lên GitHub.");
+      return;
+    }
+    if(r.status === 409 || r.status === 422) continue;
+    throw new Error(ghHint(r.status));
+  }
+  throw new Error("xung đột dữ liệu trên GitHub, thử lại sau");
+}
+
 function pickOf(link){ return picks.find(x => x.link === link); }
 function pickSnap(d){
   return {link:d.link, title:d.title, source:d.source || "", image:d.image || "",
           group:d.group || "local", topic:d.topic || "hoat-dong", mil:!!d.mil,
           ts:d.ts || 0, ago:d.ago || "", manual:!!d.manual, direct:!!d.direct,
-          pickedAt:Date.now()};
+          pickedAt:nextTick()};
 }
 function agoText(ts){
   if(!ts) return "";
@@ -1030,6 +1310,12 @@ function updateLoginBtn(){
   btnLogin.textContent = authed ? "Thoát (admin)" : "Đăng nhập";
   btnLogin.title = authed ? "Đang đăng nhập admin — bấm để đăng xuất" : "Đăng nhập để tích chọn ưu tiên";
 }
+function touchState(){
+  stateRev++;
+  saveLocal();
+  render();
+  queueSync("save");
+}
 function setPicked(link, on){
   const idx = picks.findIndex(x => x.link === link);
   if(on){
@@ -1037,20 +1323,25 @@ function setPicked(link, on){
     const d = DATA.find(x => x.link === link) || pickOf(link);
     if(!d) return;
     picks.push(pickSnap(d));
+    delete tombstones[link];
     toast("Đã thêm vào tab Ưu tiên đăng.");
   }else{
     if(idx < 0) return;
     picks.splice(idx, 1);
+    tombstones[link] = nextTick();
+    tombstones = pruneRemoved(tombstones, picks);
     toast("Đã bỏ khỏi Ưu tiên đăng.");
   }
-  savePicks();
-  render();
+  touchState();
 }
 
 try{
-  picks = loadPicks();
   authed = localStorage.getItem(AUTH_KEY) === "1";
 }catch(e){}
+(function initPicks(){
+  const st = loadLocalState();
+  if(st){ picks = st.picks; tombstones = st.removed; }
+})();
 
 function chipHtml(){
   const items = [["uu-tien","Ưu tiên QP"],["all","Tất cả"]].concat(Object.entries(TOPIC_LABEL));
@@ -1076,6 +1367,7 @@ function render(){
         : (authed ? 'Chưa có bài nào được tích. Sang tab <b>Trong Ninh Bình</b> hoặc <b>Ngoài Ninh Bình</b>, tích ô <b>Ưu tiên</b> trên bài cần viết, đăng.'
                   : 'Chưa có bài nào được tích. Bấm <b>Đăng nhập</b> (tài khoản admin) rồi tích ô <b>Ưu tiên</b> trên bài cần viết, đăng.');
       listEl.innerHTML = '<div class="empty">' + msg + '</div>';
+      updateSyncUI();
       return;
     }
   }else{
@@ -1089,7 +1381,7 @@ function render(){
     countEl.textContent =
       rows.length + " tin" + (topic==="uu-tien" ? " quân sự – quốc phòng" :
                               topic==="all" ? "" : " • "+TOPIC_LABEL[topic]);
-    if(!rows.length){ listEl.innerHTML = '<div class="empty">Không có tin phù hợp. Thử bỏ bộ lọc hoặc từ khóa khác.</div>'; return; }
+    if(!rows.length){ listEl.innerHTML = '<div class="empty">Không có tin phù hợp. Thử bỏ bộ lọc hoặc từ khóa khác.</div>'; updateSyncUI(); return; }
   }
   listEl.innerHTML = rows.map(d=>{
     const isNew = d.manual || (d.ts && (Date.now()/1000 - d.ts) < 43200);
@@ -1122,6 +1414,7 @@ function render(){
       </div>
     </article>`;
   }).join("");
+  updateSyncUI();
 }
 listEl.addEventListener("change", e=>{
   const inp = e.target.closest("input.pickbox"); if(!inp) return;
@@ -1155,6 +1448,7 @@ function openLogin(){
   openModal("mLogin");
   setTimeout(()=>document.getElementById("lgUser").focus(), 60);
 }
+function loginTip(){ return ghToken() ? "" : " Chưa có GitHub token — vào ⚙ để đồng bộ."; }
 function doLogin(){
   const u = document.getElementById("lgUser").value.trim();
   const p = document.getElementById("lgPass").value;
@@ -1168,10 +1462,11 @@ function doLogin(){
     if(pendingPick){
       const link = pendingPick; pendingPick = "";
       setPicked(link, true);
-      toast("Đã đăng nhập và thêm bài vào tab Ưu tiên đăng.");
+      toast("Đã đăng nhập và thêm bài vào tab Ưu tiên đăng." + loginTip(), 5500);
     }else{
       render();
-      toast("Đã đăng nhập.");
+      toast("Đã đăng nhập." + loginTip(), 5500);
+      if(REPO) queueSync("auto");
     }
   }else{
     const err = document.getElementById("lgErr");
@@ -1210,8 +1505,14 @@ btnCopyUu.onclick = async ()=>{
 btnClearUu.onclick = ()=>{
   if(!authed || !picks.length) return;
   if(!confirm("Bỏ chọn toàn bộ " + picks.length + " bài ưu tiên?")) return;
-  picks = []; savePicks(); render(); toast("Đã bỏ chọn toàn bộ.");
+  toast("Đã bỏ chọn toàn bộ.");
+  const now = nextTick();
+  for(const p of picks) tombstones[p.link] = now;
+  picks = [];
+  tombstones = pruneRemoved(tombstones, picks);
+  touchState();
 };
+if(btnSyncUu) btnSyncUu.onclick = ()=>{ if(REPO) queueSync("pull"); };
 updateLoginBtn();
 
 /* ---------------- them link ---------------- */
@@ -1255,7 +1556,10 @@ async function getBranch(){
   const saved = localStorage.getItem("tin_branch");
   if(saved) return saved;
   try{
-    const r = await fetch(`https://api.github.com/repos/${REPO}`, {headers:{Accept:"application/vnd.github+json"}});
+    const headers = {Accept:"application/vnd.github+json"};
+    const token = ghToken();
+    if(token) headers.Authorization = "Bearer " + token;
+    const r = await fetch(`https://api.github.com/repos/${REPO}`, {headers});
     if(r.ok){
       const j = await r.json();
       if(j.default_branch){ localStorage.setItem("tin_branch", j.default_branch); return j.default_branch; }
@@ -1268,7 +1572,7 @@ btnRefresh.onclick = async ()=>{
   if(!REPO){ toast("Chưa cấu hình repo GitHub."); return; }
   const token = localStorage.getItem("tin_gh_token");
   if(!token){
-    window.open(`https://github.com/${REPO}/actions/workflows/pages.yml`, "_blank");
+    window.open(`https://github.com/${REPO}/actions/workflows/main.yml`, "_blank");
     toast("Đã mở tab Actions — bấm nút Run workflow ở đó. Muốn 1 nút là chạy, lưu token ở ⚙.", 9000);
     return;
   }
@@ -1278,7 +1582,7 @@ btnRefresh.onclick = async ()=>{
   try{
     const branch = await getBranch();
     const t0 = Date.now();
-    const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/pages.yml/dispatches`, {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/main.yml/dispatches`, {
       method: "POST",
       headers: {Authorization: "Bearer " + token, Accept: "application/vnd.github+json"},
       body: JSON.stringify({ref: branch})
@@ -1294,7 +1598,7 @@ btnRefresh.onclick = async ()=>{
     toast("Đã gửi yêu cầu, chờ 1–2 phút…", 8000);
     for(let i=0;i<40;i++){
       await new Promise(s=>setTimeout(s, 6000));
-      const rr = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/pages.yml/runs?event=workflow_dispatch&per_page=5`,
+      const rr = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/main.yml/runs?event=workflow_dispatch&per_page=5`,
         {headers: {Authorization: "Bearer " + token, Accept: "application/vnd.github+json"}});
       if(!rr.ok) continue;
       const j = await rr.json();
@@ -1360,10 +1664,17 @@ document.getElementById("btnTest").onclick = async ()=>{
 };
 document.getElementById("btnSaveCfg").onclick = ()=>{
   const v = document.getElementById("cfgToken").value.trim();
-  if(v) localStorage.setItem("tin_gh_token", v);
-  else localStorage.removeItem("tin_gh_token");
-  closeModal("mCfg");
-  toast(v ? "Đã lưu token trên trình duyệt này." : "Đã xoá token.");
+  if(v){
+    localStorage.setItem("tin_gh_token", v);
+    closeModal("mCfg");
+    toast("Đã lưu token trên trình duyệt này.");
+    queueSync("save");
+  }else{
+    localStorage.removeItem("tin_gh_token");
+    closeModal("mCfg");
+    toast("Đã xoá token.");
+    if(REPO) queueSync("auto");
+  }
 };
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick = ()=>closeModal(b.dataset.close));
 document.querySelectorAll(".modal").forEach(m=>m.addEventListener("click", e=>{
@@ -1375,6 +1686,18 @@ if(!REPO){
 }
 
 chipHtml(); render();
+if(REPO){
+  queueSync("load");
+  function autoSync(){
+    if(document.hidden || !REPO) return;
+    if(syncState === "syncing" || syncState === "saving" || syncState === "error") return;
+    if(Date.now() - lastPull < 20000) return;
+    queueSync("auto");
+  }
+  document.addEventListener("visibilitychange", autoSync);
+  setInterval(autoSync, 60000);
+  window.addEventListener("online", ()=>{ queueSync("auto"); });
+}
 </script></body></html>"""
 
 
