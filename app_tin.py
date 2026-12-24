@@ -6,8 +6,10 @@ Chay: python app_tin.py  ->  tao app.html (mo bang trinh duyet, khong can mang).
 import html
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -158,41 +160,272 @@ def _attr(tag, name):
     return html.unescape(m.group(1)) if m else ""
 
 
-def fetch_page(url, timeout=20):
-    """Doc trang HTML, tu vuot cookie challenge (baoninhbinh.org.vn)."""
+def _img_src(tag):
+    for name in ("src", "data-src", "data-original"):
+        val = _attr(tag, name).strip()
+        if val and not val.startswith("data:"):
+            return val
+    return ""
+
+
+# ---- Doc trang tu may chu nuoc ngoai (GitHub Actions) --------------------
+# Mot so cong .gov.vn chan IP may chu nuoc ngoai:
+#   - dung Jina Reader de doc HTML goc cua cong tinh,
+#   - dung proxy HTTP Viet Nam (TLS van ma hoa dau-cuoi) cho cong phuong
+#     va cac trang bai viet.
+PROXY_LISTS = [
+    "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies"
+    "&country=vn&protocol=http&proxy_format=ipport&format=text",
+    "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/VN/data.txt",
+]
+PROXY_SEEDS = [
+    "123.25.234.148:8090", "113.160.115.254:8080", "27.65.255.66:3128",
+    "101.53.9.226:3128", "113.161.59.136:8080", "27.67.54.178:8080",
+    "14.241.133.207:8080", "118.69.183.149:8080", "171.242.190.90:3128",
+    "1.53.248.250:3128", "113.160.241.196:19132", "101.96.96.241:8080",
+    "113.160.130.82:443", "27.72.244.228:8080", "14.248.84.131:8080",
+    "103.161.16.194:60099",
+]
+_PROXY = {"loaded": False, "all": [], "good": [], "bad": set(), "fail": {}, "turn": 0}
+_PROXY_LOCK = threading.Lock()
+_PROXY_LOAD_LOCK = threading.Lock()
+_DIRECT_BLOCKED = set()
+_FETCH_STATS = {"proxy": 0, "jina": 0, "meta_fail": 0}
+_JINA_LOCK = threading.Lock()
+_JINA_LAST = [0.0]
+
+
+def _decode(raw, ct=""):
+    enc = "utf-8"
+    m = re.search(r"charset=[\"']?([\w-]+)", ct or "", re.I)
+    if m:
+        enc = m.group(1)
+    else:
+        m2 = re.search(rb"charset=[\"']?([\w-]+)", raw[:5000], re.I)
+        if m2:
+            enc = m2.group(1).decode("ascii", "ignore")
+    try:
+        return raw.decode(enc, "ignore")
+    except LookupError:
+        return raw.decode("utf-8", "ignore")
+
+
+def _valid_page(host, text):
+    if not text or len(text) < 200:
+        return False
+    low = text.lower()
+    if host.endswith("dongvan.ninhbinh.gov.vn"):
+        return "dongvan.ninhbinh.gov.vn" in low and "<a " in low
+    if host in ("ninhbinh.gov.vn", "www.ninhbinh.gov.vn"):
+        return "ninhbinh.gov.vn" in low and "<a " in low
+    return True
+
+
+def _proxy_list():
+    with _PROXY_LOCK:
+        if _PROXY["loaded"]:
+            return list(_PROXY["all"])
+    with _PROXY_LOAD_LOCK:
+        with _PROXY_LOCK:
+            if _PROXY["loaded"]:
+                return list(_PROXY["all"])
+        found = list(PROXY_SEEDS)
+        for u in PROXY_LISTS:
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    txt = r.read(200000).decode("utf-8", "ignore")
+            except Exception:
+                continue
+            for line in txt.splitlines():
+                m = re.match(r"^(?:https?://)?(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$", line.strip())
+                if m:
+                    hp = m.group(1) + ":" + m.group(2)
+                    if hp not in found:
+                        found.append(hp)
+        with _PROXY_LOCK:
+            _PROXY["all"] = found
+            _PROXY["loaded"] = True
+        return list(found)
+
+
+def _proxy_ok(p):
+    with _PROXY_LOCK:
+        g = _PROXY["good"]
+        if p in g:
+            g.remove(p)
+        g.insert(0, p)
+        del g[8:]
+        _PROXY["fail"].pop(p, None)
+
+
+def _proxy_fail(p):
+    with _PROXY_LOCK:
+        n = _PROXY["fail"].get(p, 0) + 1
+        _PROXY["fail"][p] = n
+        if n >= 3:
+            _PROXY["bad"].add(p)
+        if n >= 2 and p in _PROXY["good"]:
+            _PROXY["good"].remove(p)
+
+
+def _proxy_get(proxy, url, timeout=8, limit=40000):
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": "http://" + proxy, "https": "http://" + proxy}))
+    req = urllib.request.Request(url, headers={
+        "User-Agent": UA, "Accept-Language": "vi,en;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"})
+    with opener.open(req, timeout=timeout) as r:
+        return r.status, r.read(limit), r.geturl(), r.headers.get("Content-Type", "")
+
+
+def fetch_via_proxy(url, limit=40000, ptimeout=8, max_batches=3, validator=None, budget=45):
+    """Thu cac proxy VN theo lo 4 cai song song, tra ve ket qua dau tien hop le."""
+    allp = _proxy_list()
+    if not allp:
+        return None
+    with _PROXY_LOCK:
+        good = list(_PROXY["good"])
+        bad = set(_PROXY["bad"])
+        turn = _PROXY["turn"]
+        _PROXY["turn"] += 1
+    if good:
+        i = turn % len(good)
+        good = good[i:] + good[:i]
+    rest = [p for p in allp if p not in good and p not in bad]
+    if len(rest) > 1:
+        i = (turn * 5) % len(rest)
+        rest = rest[i:] + rest[:i]
+    cand = good + rest
+    deadline_all = time.time() + budget
+    for bi in range(max_batches):
+        if time.time() >= deadline_all:
+            break
+        batch = cand[bi * 4:(bi + 1) * 4]
+        if not batch:
+            break
+        q = queue.Queue()
+
+        def work(p, q=q):
+            try:
+                st, raw, final, ct = _proxy_get(p, url, timeout=ptimeout, limit=limit)
+                text = _decode(raw, ct)
+                ok = st == 200 and len(text) >= 200 and (validator is None or validator(text))
+                q.put((p, ok, text, final))
+            except Exception:
+                q.put((p, False, None, None))
+
+        for p in batch:
+            threading.Thread(target=work, args=(p,), daemon=True).start()
+        deadline = min(deadline_all, time.time() + ptimeout + 1.5)
+        got = 0
+        while got < len(batch) and time.time() < deadline:
+            try:
+                p, ok, text, final = q.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            got += 1
+            if ok:
+                _proxy_ok(p)
+                return text, final
+            _proxy_fail(p)
+    return None
+
+
+def _jina_get(url, timeout=45, limit=None, fresh=False):
+    with _JINA_LOCK:
+        wait = 3.0 - (time.time() - _JINA_LAST[0])
+        if wait > 0:
+            time.sleep(wait)
+        _JINA_LAST[0] = time.time()
+    headers = {
+        "User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+        "X-Return-Format": "html", "X-Timeout": str(max(10, min(int(timeout), 60))),
+    }
+    if fresh:
+        headers["X-No-Cache"] = "true"
+    req = urllib.request.Request("https://r.jina.ai/" + url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout + 10) as r:
+        raw = r.read(limit if limit else 2500000)
+    return raw.decode("utf-8", "ignore")
+
+
+def _direct_get(url, timeout, limit=None):
     cookie = None
-    last = None
     for _ in range(2):
         headers = {"User-Agent": UA, "Accept-Language": "vi,en;q=0.8",
                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
         if cookie:
             headers["Cookie"] = cookie
         req = urllib.request.Request(url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read(2500000)
-                final = r.geturl()
-                ct = r.headers.get("Content-Type", "")
-        except Exception as e:
-            last = e
-            break
-        enc = "utf-8"
-        m = re.search(r"charset=[\"']?([\w-]+)", ct, re.I)
-        if m:
-            enc = m.group(1)
-        else:
-            m2 = re.search(rb"charset=[\"']?([\w-]+)", raw[:5000], re.I)
-            if m2:
-                enc = m2.group(1).decode("ascii", "ignore")
-        text = raw.decode(enc, "ignore")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(limit if limit else 2500000)
+            final = r.geturl()
+            ct = r.headers.get("Content-Type", "")
+        text = _decode(raw, ct)
         mm = re.search(r'document\.cookie\s*=\s*"([^"]+)"', text)
         if len(text) < 800 and mm:
             cookie = mm.group(1).split(";")[0]
             continue
+        if len(text) < 800:
+            raise ValueError("trang rong")
         return text, final
-    if last:
-        raise last
-    return "", url
+    raise ValueError("cookie challenge")
+
+
+def fetch_page(url, timeout=20, limit=None):
+    """Doc trang HTML. Tu vuot cookie challenge (baoninhbinh.org.vn) va
+    tu chuyen sang Jina/proxy VN voi 2 cong .gov.vn chan IP nuoc ngoai."""
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    gov = host == "ninhbinh.gov.vn" or host.endswith(".ninhbinh.gov.vn")
+    direct_to = min(timeout, 7) if gov else timeout
+    if not (gov and host in _DIRECT_BLOCKED):
+        try:
+            text, final = _direct_get(url, direct_to, limit=limit)
+            if not gov or _valid_page(host, text):
+                return text, final
+            raise ValueError("noi dung khong hop le")
+        except Exception:
+            if not gov:
+                raise
+            _DIRECT_BLOCKED.add(host)
+    if not gov:
+        raise RuntimeError("Khong doc duoc " + host)
+    lim = limit if limit else 2500000
+    main_portal = host in ("ninhbinh.gov.vn", "www.ninhbinh.gov.vn")
+    path = urllib.parse.urlparse(url).path
+    is_home = path.strip("/") == ""
+    valid = lambda t: _valid_page(host, t)
+    if main_portal and is_home:
+        try:
+            text = _jina_get(url, timeout=45, limit=lim, fresh=True)
+            if valid(text):
+                _FETCH_STATS["jina"] += 1
+                return text, url
+        except Exception:
+            pass
+        res = fetch_via_proxy(url, limit=lim, ptimeout=12, max_batches=6,
+                              validator=valid, budget=70)
+        if res:
+            _FETCH_STATS["proxy"] += 1
+            return res
+    else:
+        batches = 6 if is_home else 3
+        pt = 10 if is_home else 8
+        res = fetch_via_proxy(url, limit=lim, ptimeout=pt, max_batches=batches,
+                              validator=valid, budget=70 if is_home else 30)
+        if res:
+            _FETCH_STATS["proxy"] += 1
+            return res
+        if main_portal:
+            try:
+                text = _jina_get(url, timeout=35, limit=lim, fresh=False)
+                if valid(text):
+                    _FETCH_STATS["jina"] += 1
+                    return text, url
+            except Exception:
+                pass
+    raise RuntimeError("Khong doc duoc " + url)
 
 
 def extract_og_image(t):
@@ -238,11 +471,15 @@ def extract_published(t):
     return None
 
 
+META_LIMIT = 120000
+
+
 def article_meta(url, timeout=12):
     """Lay anh dai dien (og:image) va ngay dang cua bai bao."""
     try:
-        t, _ = fetch_page(url, timeout=timeout)
+        t, _ = fetch_page(url, timeout=timeout, limit=META_LIMIT)
     except Exception:
+        _FETCH_STATS["meta_fail"] += 1
         return "", None
     return extract_og_image(t), extract_published(t)
 
@@ -258,18 +495,43 @@ def make_item(title, link, source, image="", dt=None, order=0, direct=True):
 
 
 def dongvan_items(limit=24):
-    home, _ = fetch_page("https://dongvan.ninhbinh.gov.vn/")
+    home, base = fetch_page("https://dongvan.ninhbinh.gov.vn/")
+    base = base if base and base.startswith("http") else "https://dongvan.ninhbinh.gov.vn/"
+    date_map = {}
+    for dm in re.finditer(
+            r'post-time[^>]*>\s*(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?\s*</div>\s*'
+            r'<div[^>]*class="post-link"[^>]*>\s*<a[^>]*href="([^"]+)"',
+            home, re.S | re.I):
+        dd, mo, yr, href = dm.groups()
+        u = urllib.parse.urljoin(base, html.unescape(href).strip()).split("#")[0]
+        if yr:
+            y = int(yr)
+            yr = y + 2000 if y < 100 else y
+        else:
+            yr = None
+        date_map.setdefault(u, (int(dd), int(mo), yr))
+    now_vn = datetime.now(VN_TZ)
     found = {}
     for m in re.finditer(r'<a\b([^>]*)>(.*?)</a>', home, re.S | re.I):
         attrs, inner = m.group(1), m.group(2)
-        href = html.unescape(_attr(attrs, "href"))
-        if not href.startswith("https://dongvan.ninhbinh.gov.vn/"):
+        href = html.unescape(_attr(attrs, "href")).strip()
+        if not href or href.startswith("#"):
             continue
-        path = urllib.parse.urlparse(href).path.strip("/")
+        href = urllib.parse.urljoin(base, href).split("#")[0]
+        p = urllib.parse.urlparse(href)
+        if p.scheme not in ("http", "https"):
+            continue
+        if p.netloc.lower() not in ("dongvan.ninhbinh.gov.vn", "www.dongvan.ninhbinh.gov.vn"):
+            continue
+        path = p.path.strip("/")
         if not path or "/" in path or path in DONGVAN_SKIP:
             continue
         img_tag = re.search(r"<img\b[^>]*>", inner, re.I)
-        img = _attr(img_tag.group(0), "src") if img_tag else ""
+        img = _img_src(img_tag.group(0)) if img_tag else ""
+        if not img:
+            img = _attr(attrs, "data-thumb").strip()
+        if img:
+            img = urllib.parse.urljoin(base, img)
         alt = _attr(img_tag.group(0), "alt") if img_tag else ""
         text = clean_text(inner)
         title = ""
@@ -285,20 +547,20 @@ def dongvan_items(limit=24):
             rec["title"] = title
         if not rec["image"] and img:
             rec["image"] = img
-        if rec["dt"] is None:
-            chunk = home[max(0, m.start() - 400):m.end() + 400]
-            dm = re.search(r"post-time[^>]*>\s*(\d{1,2})-(\d{1,2})(?:-(\d{4}))?", chunk)
-            if dm:
-                day, mon = int(dm.group(1)), int(dm.group(2))
-                yr = int(dm.group(3)) if dm.group(3) else NOW.astimezone(VN_TZ).year
-                try:
-                    rec["dt"] = datetime(yr, mon, day, 7, 0, tzinfo=VN_TZ).astimezone(timezone.utc)
-                except Exception:
-                    pass
+        if rec["dt"] is None and href in date_map:
+            dd, mo, yr = date_map[href]
+            year = yr or now_vn.year
+            try:
+                dt = datetime(year, mo, dd, 7, 0, tzinfo=VN_TZ)
+                if yr is None and dt > now_vn + timedelta(hours=6):
+                    dt = dt.replace(year=year - 1)
+                rec["dt"] = dt.astimezone(timezone.utc)
+            except Exception:
+                pass
     cand = sorted(found.values(), key=lambda r: r["order"])[:limit]
     if not cand:
         return []
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         metas = list(ex.map(lambda r: article_meta(r["link"]), cand))
     out = []
     for rec, (img, dt) in zip(cand, metas):
@@ -309,24 +571,30 @@ def dongvan_items(limit=24):
 
 
 def ninhbinh_items(limit=36):
-    home, _ = fetch_page("https://ninhbinh.gov.vn/")
+    home, base = fetch_page("https://ninhbinh.gov.vn/")
+    base = base if base and base.startswith("http") else "https://ninhbinh.gov.vn/"
     found = {}
     for m in re.finditer(r'<a\b([^>]*)>(.*?)</a>', home, re.S | re.I):
         attrs, inner = m.group(1), m.group(2)
         title = clean_text(inner) or _attr(attrs, "title")
         if len(title) < 16:
             continue
-        href = html.unescape(_attr(attrs, "href"))
+        href = html.unescape(_attr(attrs, "href")).strip()
         if not href:
             continue
-        u = urllib.parse.urljoin("https://ninhbinh.gov.vn/", href)
+        u = urllib.parse.urljoin(base, href).split("#")[0]
         p = urllib.parse.urlparse(u)
-        if p.netloc not in ("ninhbinh.gov.vn", "www.ninhbinh.gov.vn"):
+        if p.netloc.lower() not in ("ninhbinh.gov.vn", "www.ninhbinh.gov.vn"):
             continue
         mm = re.match(r"^/([\w-]+)/([\w-]+)-(\d{4,9})$", p.path)
         if not mm or mm.group(1) == "tin-trong-nuoc-quoc-te":
             continue
-        found.setdefault(u, dict(title=title, link=u, num=int(mm.group(3))))
+        old = found.get(u)
+        if old is None:
+            found[u] = dict(title=title[:260], link=u, num=int(mm.group(3)),
+                            order=len(found))
+        elif len(title) > len(old["title"]):
+            old["title"] = title[:260]
     cand = sorted(found.values(), key=lambda r: -r["num"])[:limit]
     if not cand:
         return []
@@ -359,9 +627,9 @@ def baoninhbinh_items(limit=80):
         if len(title) < 14:
             continue
         im = re.search(r"<img\b[^>]*>", blk, re.I)
-        img = _attr(im.group(0), "src") if im else ""
-        if img.startswith("/"):
-            img = "https://baoninhbinh.org.vn" + img
+        img = _img_src(im.group(0)) if im else ""
+        if img:
+            img = urllib.parse.urljoin("https://baoninhbinh.org.vn/", img)
         dt = None
         dm = re.search(r"-(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{3})\.html$", link)
         if dm:
@@ -397,6 +665,9 @@ def direct_items():
             got = []
         print("  + %-11s %d tin" % (name, len(got)))
         out += got
+    if _FETCH_STATS["proxy"] or _FETCH_STATS["jina"] or _FETCH_STATS["meta_fail"]:
+        print("  (tai qua proxy: %d, Jina: %d, meta loi: %d)" %
+              (_FETCH_STATS["proxy"], _FETCH_STATS["jina"], _FETCH_STATS["meta_fail"]))
     return out
 
 

@@ -39,6 +39,11 @@ links.txt                        # danh sách link tự thêm
 
 - Bài từ 3 nguồn này có **ảnh thật** ở đầu thẻ; trùng tiêu đề với Google News thì ưu tiên bản trực tiếp.
 - Trang Báo Ninh Bình có cookie challenge, `fetch_page()` tự đọc và gửi lại cookie.
+- Hai cổng `*.ninhbinh.gov.vn` chặn IP máy chủ nước ngoài (GitHub Actions). Khi chạy trên Actions, app tự chuyển hướng:
+  - cổng tỉnh `ninhbinh.gov.vn`: đọc HTML gốc qua **Jina Reader** (`r.jina.ai`, có làm mới cache), lỗi thì thử proxy Việt Nam;
+  - cổng phường và trang bài viết: dùng **proxy HTTP Việt Nam** (lấy danh sách từ ProxyScrape/proxifly, có sẵn danh sách dự phòng), thử song song từng nhóm 4 proxy, ưu tiên proxy vừa thành công;
+  - TLS vẫn được xác thực đầu–cuối qua proxy; proxy lỗi/chậm tự bị loại khỏi vòng thử. Nếu một nguồn không lấy được, trang vẫn dựng với các nguồn còn lại.
+- Chạy trên máy tại Việt Nam thì app đọc trực tiếp, không cần proxy.
 - Riêng tin Google News không kèm ảnh thumbnail trong RSS: thẻ dùng nền đỏ–vàng có tên nguồn thay ảnh; ảnh lỗi cũng tự ẩn về nền này.
 - Muốn đổi số bài mỗi nguồn: sửa `limit` trong `dongvan_items()`, `baoninhbinh_items()`, `ninhbinh_items()`.
 
