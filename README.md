@@ -4,7 +4,8 @@ Trang tin tự cập nhật, chạy trên GitHub, không cần bật máy tính.
 
 - **Nguồn**: Google News tiếng Việt + 3 nguồn trực tiếp Ninh Bình (Cổng TTĐT phường Đồng Văn, Báo Ninh Bình, Cổng TTĐT tỉnh Ninh Bình) + link bạn tự thêm.
 - **Tự cập nhật**: mỗi 3 giờ (8 lần/ngày, giờ Việt Nam).
-- **Giao diện**: lưới thẻ — ảnh trên, tiêu đề dưới, khung thông tin bài báo (nguồn, thời gian, nhãn) ở dưới cùng; 2 tab *Trong Ninh Bình* / *Ngoài Ninh Bình*, lọc chủ đề, tìm kiếm.
+- **Giao diện**: header có logo + dòng **NEWS - Cập nhật giờ - ngày/tháng/năm**; lưới thẻ — ảnh trên, tiêu đề dưới, khung thông tin bài báo (nguồn, thời gian, nhãn) ở dưới cùng; các tab *Trong Ninh Bình* / *Ngoài Ninh Bình* / *Ưu tiên đăng*, lọc chủ đề, tìm kiếm.
+- **Tích chọn ưu tiên đăng**: đăng nhập (tk/mk `admin` / `admin`), tích ô **Ưu tiên** trên thẻ bài — bài chuyển vào tab **Ưu tiên đăng** để thủ trưởng/người viết ưu tiên xử lý.
 - **Thêm link**: bấm **＋ Thêm link** trên trang → gửi qua GitHub Issue → tự lên trang.
 - **Cập nhật ngay**: bấm **⟳ Cập nhật**, không phải chờ lịch.
 
@@ -14,6 +15,7 @@ Trang live: `https://hoangpp1512.github.io/Tin-QS-DONGVAN/`
 
 ```
 app_tin.py                       # lấy tin, tạo dist/index.html
+LogoPDongVan@4x.png              # logo hiển thị trên header (tự copy vào dist)
 them_link.py                     # đọc link từ Issue, ghi vào links.txt
 links.txt                        # danh sách link tự thêm
 .github/workflows/main.yml       # lịch cập nhật + deploy
@@ -46,6 +48,16 @@ links.txt                        # danh sách link tự thêm
 - Chạy trên máy tại Việt Nam thì app đọc trực tiếp, không cần proxy.
 - Riêng tin Google News không kèm ảnh thumbnail trong RSS: thẻ dùng nền đỏ–vàng có tên nguồn thay ảnh; ảnh lỗi cũng tự ẩn về nền này.
 - Muốn đổi số bài mỗi nguồn: sửa `limit` trong `dongvan_items()`, `baoninhbinh_items()`, `ninhbinh_items()`.
+
+## Tích chọn ưu tiên đăng
+
+Dành cho thủ trưởng xem tổng quan và chọn bài cần ưu tiên viết/đăng:
+
+1. Bấm **Đăng nhập** ở thanh công cụ → nhập tài khoản `admin`, mật khẩu `admin`. (Đăng nhập chỉ để khóa thao tác tích chọn phía trình duyệt, không phải bảo mật máy chủ.)
+2. Trên mỗi thẻ bài có ô **Ưu tiên** ở góc ảnh — tích vào bài cần ưu tiên.
+3. Bài được tích có nhãn **Ưu tiên đăng** và tự xuất hiện trong tab **Ưu tiên đăng** (kèm nút *Sao chép danh sách* và *Bỏ chọn tất cả* khi đã đăng nhập).
+4. Danh sách ưu tiên lưu trong trình duyệt (`localStorage`) nên giữ nguyên khi tải lại trang; bỏ tích để gỡ khỏi danh sách ưu tiên.
+5. Muốn bỏ chọn hàng loạt: vào tab **Ưu tiên đăng** → **Bỏ chọn tất cả**. Bấm **Thoát (admin)** để đăng xuất.
 
 ## Thêm link báo
 

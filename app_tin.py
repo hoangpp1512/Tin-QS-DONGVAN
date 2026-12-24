@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import sys
 import threading
 import time
@@ -790,18 +791,20 @@ PAGE = r"""<!doctype html>
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.55 "Segoe UI",system-ui,Arial,sans-serif}
 header{background:linear-gradient(140deg,#5b0a10,#8e1017 55%,#a5121b);color:#fff;
-padding:22px 20px 18px;position:sticky;top:0;z-index:20;box-shadow:0 6px 20px rgba(70,10,10,.18)}
+padding:18px 20px 16px;position:sticky;top:0;z-index:20;box-shadow:0 6px 20px rgba(70,10,10,.18)}
 .hd{max-width:1060px;margin:0 auto}
-.k{font-size:11px;letter-spacing:2.6px;color:#f2cf95;text-transform:uppercase}
-h1{margin:4px 0 2px;font-size:21px;letter-spacing:.2px}
-.sub{font-size:12.5px;color:#ffddb4}
-.tools{max-width:1060px;margin:14px auto 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.brand{display:flex;align-items:center;gap:13px;min-width:0}
+.logo{height:56px;width:56px;object-fit:contain;display:block;flex:0 0 auto;filter:drop-shadow(0 3px 8px rgba(0,0,0,.28))}
+h1{margin:0;font-size:21px;line-height:1.25;letter-spacing:.2px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+h1 b{font-size:24px;letter-spacing:1.8px;color:#ffe4ad}
+.hdate{font-size:14px;font-weight:600;color:#ffe1bd}
+.tools{max-width:1060px;margin:13px auto 0;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .search{flex:1 1 260px;position:relative}
 .search input{width:100%;padding:11px 14px 11px 38px;border-radius:11px;border:1px solid #f0d9b4;
 background:#fffdf8;color:var(--ink);font:15px inherit;outline:none}
 .search input:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(232,191,92,.25)}
 .search svg{position:absolute;left:12px;top:12px;opacity:.5}
-.tabs{display:flex;background:rgba(0,0,0,.18);border-radius:11px;padding:3px;gap:2px}
+.tabs{display:flex;background:rgba(0,0,0,.18);border-radius:11px;padding:3px;gap:2px;flex-wrap:wrap}
 .tabs button{border:0;background:transparent;color:#ffe6c6;padding:8px 14px;border-radius:8px;
 font:600 13.5px inherit;cursor:pointer;white-space:nowrap}
 .tabs button.on{background:#fff8ec;color:var(--red)}
@@ -816,6 +819,15 @@ padding:5px 12px;font:600 12.5px inherit;cursor:pointer}
 .card{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;
 display:flex;flex-direction:column;min-width:0;transition:.16s}
 .card:hover{border-color:#e2cdb2;box-shadow:0 10px 24px rgba(90,20,10,.1);transform:translateY(-2px)}
+.thumbwrap{position:relative}
+.pick{position:absolute;top:8px;right:8px;z-index:4;display:inline-flex;align-items:center;gap:5px;
+background:rgba(255,248,236,.95);border:1px solid #e6c68b;border-radius:999px;padding:3px 9px 3px 6px;
+font:700 11px/1 "Segoe UI",system-ui,Arial,sans-serif;color:#7d0f16;cursor:pointer;
+box-shadow:0 2px 8px rgba(20,5,5,.28);user-select:none;transition:.15s}
+.pick input{width:15px;height:15px;margin:0;accent-color:#7d0f16;cursor:pointer}
+.pick:hover{background:#fff}
+.pick.on{background:#7d0f16;border-color:#7d0f16;color:#fff8ec}
+.pick.on input{accent-color:#ffd98a}
 .thumb{position:relative;display:block;aspect-ratio:16/10;background:#3a0a0f;overflow:hidden}
 .thumb .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
 text-align:center;padding:14px;background:
@@ -839,6 +851,8 @@ display:flex;gap:5px 6px;flex-wrap:wrap;align-items:center;font-size:11px;line-h
 .info .tag{font-size:10.5px;padding:0 7px;line-height:1.55}
 .info .tag.src{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 background:#f3e7d2;border-color:#e8d5b2;color:#6d4412}
+.info .tag.uu{background:#7d0f16;border-color:#7d0f16;color:#fff8ec}
+.mini{padding:5px 10px;font-size:12px;border-radius:8px}
 .empty{grid-column:1/-1;background:#fff;border:1px dashed var(--line);border-radius:12px;padding:36px;text-align:center;color:var(--muted)}
 footer{max-width:1060px;margin:0 auto;padding:0 18px 40px;font-size:11.5px;color:var(--muted)}
 footer a{color:var(--muted)}
@@ -863,35 +877,44 @@ border-radius:9px;font:14px inherit;background:#fff;color:var(--ink)}
 background:#26120f;color:#ffe9c9;padding:11px 16px;border-radius:10px;font-size:13px;
 opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-align:center}
 .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
-@media(max-width:560px){h1{font-size:18px}.tabs button{padding:7px 10px;font-size:12.5px}
+@media(max-width:560px){header{padding:14px 12px 12px}.logo{height:44px;width:44px}
+ h1{font-size:17px;gap:5px 6px}h1 b{font-size:20px}.hdate{font-size:12.5px}
+ .tools{gap:8px;margin-top:10px}.tabs button{padding:7px 8px;font-size:11.8px}
  main{padding:12px 12px 50px}#list{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
  .card .body{padding:9px 9px 10px;gap:8px}.card a.title{font-size:13px;line-height:1.38;min-height:36px;-webkit-line-clamp:4}
  .info{padding:6px;font-size:10px;gap:4px 5px}.info .tag{font-size:9.5px;padding:0 5px}
+ .pick{top:6px;right:6px;font-size:10px;padding:2px 7px 2px 5px;gap:4px}.pick input{width:13px;height:13px}
  .thumb .ph{font-size:10.5px;padding:8px}.thumb .ph::before{font-size:16px}}
 @media(max-width:340px){#list{grid-template-columns:1fr}}
 </style></head><body>
 <header><div class="hd">
-<div class="k">Page Quân sự – Phường Đồng Văn</div>
-<h1>Tin mới đáng đăng</h1>
-<div class="sub">Cập nhật __TIME__ &nbsp;•&nbsp; __TOTAL__ tin &nbsp;•&nbsp; Google News + nguồn Ninh Bình</div>
+<div class="brand">
+  <img class="logo" src="LogoPDongVan@4x.png" alt="Logo Công an phường Đồng Văn" onerror="this.style.display='none'">
+  <h1><b>NEWS</b> <span class="hdate">- Cập nhật __TIME__</span></h1>
+</div>
 <div class="tools">
   <div class="search">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7a6459" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <input id="q" type="search" placeholder="Tìm theo từ khóa: tuyển quân, CCB, biên phòng…">
   </div>
   <div class="tabs" id="tabs">
-    <button data-g="local" class="on">Trong Ninh Bình <b id="cl"></b></button>
-    <button data-g="national">Ngoài Ninh Bình <b id="cn"></b></button>
+    <button data-g="local" class="on">Trong Ninh Bình</button>
+    <button data-g="national">Ngoài Ninh Bình</button>
+    <button data-g="priority">Ưu tiên đăng</button>
   </div>
   <button class="btn" id="btnAdd">＋ Thêm link</button>
   <button class="btn" id="btnRefresh">⟳ Cập nhật</button>
+  <button class="btn" id="btnLogin" title="Đăng nhập để tích chọn ưu tiên">Đăng nhập</button>
   <button class="btn ghost" id="btnCfg" title="Cài đặt">⚙</button>
 </div>
 </div></header>
 
 <main>
   <div class="chips" id="chips"></div>
-  <div class="meta"><span id="count"></span><span>Bấm tiêu đề để mở bài gốc</span></div>
+  <div class="meta"><span id="count"></span><span>Bấm tiêu đề để mở bài gốc</span>
+    <button class="btn mini" id="btnCopyUu" style="display:none">Sao chép danh sách</button>
+    <button class="btn mini" id="btnClearUu" style="display:none">Bỏ chọn tất cả</button>
+  </div>
   <div id="list"></div>
 </main>
 
@@ -936,6 +959,20 @@ opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-ali
   </div>
 </div></div>
 
+<div class="modal" id="mLogin"><div class="box">
+  <h3>Đăng nhập</h3>
+  <p>Đăng nhập để tích chọn các bài cần <b>ưu tiên viết và đăng</b>.</p>
+  <label class="field"><span>Tài khoản</span>
+    <input id="lgUser" type="text" placeholder="admin" autocomplete="username"></label>
+  <label class="field"><span>Mật khẩu</span>
+    <input id="lgPass" type="password" placeholder="Nhập mật khẩu" autocomplete="current-password"></label>
+  <p id="lgErr" style="color:#a5121b;font-size:12.5px;margin:-4px 0 12px;display:none"></p>
+  <div class="actions">
+    <button class="btn ghost" style="color:#6d5549;border-color:#e3d3be" data-close="mLogin">Hủy</button>
+    <button class="btn" id="btnLoginOk">Đăng nhập</button>
+  </div>
+</div></div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -945,11 +982,75 @@ const LABEL = {local:"Ninh Bình", national:"Toàn quốc"};
 const TOPIC_LABEL = {"tuyen-quan":"Tuyển quân", "chinh-sach":"Chính sách", "ccb":"Cựu chiến binh",
   "an-ninh":"An ninh – QP", "hoat-dong":"Hoạt động"};
 let group = "local", topic = "uu-tien", text = "";
+const PICK_KEY = "tin_uu_tien_v1";
+const AUTH_KEY = "tin_auth_v1";
+const ADMIN_USER = "admin", ADMIN_PASS = "admin";
+let picks = [], authed = false, pendingPick = "";
 
 const listEl = document.getElementById("list");
 const chipsEl = document.getElementById("chips");
-document.getElementById("cl").textContent = DATA.filter(d=>d.group==="local").length;
-document.getElementById("cn").textContent = DATA.filter(d=>d.group==="national").length;
+const countEl = document.getElementById("count");
+const btnLogin = document.getElementById("btnLogin");
+const btnCopyUu = document.getElementById("btnCopyUu");
+const btnClearUu = document.getElementById("btnClearUu");
+
+function loadPicks(){
+  try{
+    const arr = JSON.parse(localStorage.getItem(PICK_KEY) || "[]");
+    return Array.isArray(arr) ? arr.filter(x => x && x.link && x.title) : [];
+  }catch(e){ return []; }
+}
+function savePicks(){
+  try{ localStorage.setItem(PICK_KEY, JSON.stringify(picks)); }catch(e){}
+}
+function pickOf(link){ return picks.find(x => x.link === link); }
+function pickSnap(d){
+  return {link:d.link, title:d.title, source:d.source || "", image:d.image || "",
+          group:d.group || "local", topic:d.topic || "hoat-dong", mil:!!d.mil,
+          ts:d.ts || 0, ago:d.ago || "", manual:!!d.manual, direct:!!d.direct,
+          pickedAt:Date.now()};
+}
+function agoText(ts){
+  if(!ts) return "";
+  const s = Date.now()/1000 - ts;
+  if(s < 3600) return Math.max(1, Math.round(s/60)) + " phút trước";
+  if(s < 86400) return Math.floor(s/3600) + " giờ trước";
+  const n = Math.floor(s/86400);
+  return n === 1 ? "hôm qua" : n + " ngày trước";
+}
+function pickedList(){
+  const live = new Map(DATA.map(d => [d.link, d]));
+  return picks.map(p => {
+    const d = live.get(p.link);
+    return d ? Object.assign({}, d, {pickedAt:p.pickedAt || 0})
+             : Object.assign({}, p, {ago:agoText(p.ts)});
+  }).sort((a,b) => ((b.ts||0) - (a.ts||0)) || ((b.pickedAt||0) - (a.pickedAt||0)));
+}
+function updateLoginBtn(){
+  btnLogin.textContent = authed ? "Thoát (admin)" : "Đăng nhập";
+  btnLogin.title = authed ? "Đang đăng nhập admin — bấm để đăng xuất" : "Đăng nhập để tích chọn ưu tiên";
+}
+function setPicked(link, on){
+  const idx = picks.findIndex(x => x.link === link);
+  if(on){
+    if(idx >= 0) return;
+    const d = DATA.find(x => x.link === link) || pickOf(link);
+    if(!d) return;
+    picks.push(pickSnap(d));
+    toast("Đã thêm vào tab Ưu tiên đăng.");
+  }else{
+    if(idx < 0) return;
+    picks.splice(idx, 1);
+    toast("Đã bỏ khỏi Ưu tiên đăng.");
+  }
+  savePicks();
+  render();
+}
+
+try{
+  picks = loadPicks();
+  authed = localStorage.getItem(AUTH_KEY) === "1";
+}catch(e){}
 
 function chipHtml(){
   const items = [["uu-tien","Ưu tiên QP"],["all","Tất cả"]].concat(Object.entries(TOPIC_LABEL));
@@ -961,15 +1062,35 @@ function esc(s){
 }
 function render(){
   const q = text.trim().toLowerCase();
-  const rows = DATA.filter(d =>
-    d.group === group &&
-    (topic === "all" || (topic === "uu-tien" ? d.mil : d.topic === topic)) &&
-    (!q || d.title.toLowerCase().includes(q) || (d.source||"").toLowerCase().includes(q))
-  );
-  document.getElementById("count").textContent =
-    rows.length + " tin" + (topic==="uu-tien" ? " quân sự – quốc phòng" :
-                            topic==="all" ? "" : " • "+TOPIC_LABEL[topic]);
-  if(!rows.length){ listEl.innerHTML = '<div class="empty">Không có tin phù hợp. Thử bỏ bộ lọc hoặc từ khóa khác.</div>'; return; }
+  const isPriority = group === "priority";
+  chipsEl.style.display = isPriority ? "none" : "";
+  let rows;
+  if(isPriority){
+    const all = pickedList();
+    btnCopyUu.style.display = all.length ? "" : "none";
+    btnClearUu.style.display = (all.length && authed) ? "" : "none";
+    rows = all.filter(d => !q || d.title.toLowerCase().includes(q) || (d.source||"").toLowerCase().includes(q));
+    countEl.textContent = rows.length + " tin ưu tiên đăng";
+    if(!rows.length){
+      const msg = q ? "Không có bài ưu tiên nào khớp từ khóa."
+        : (authed ? 'Chưa có bài nào được tích. Sang tab <b>Trong Ninh Bình</b> hoặc <b>Ngoài Ninh Bình</b>, tích ô <b>Ưu tiên</b> trên bài cần viết, đăng.'
+                  : 'Chưa có bài nào được tích. Bấm <b>Đăng nhập</b> (tài khoản admin) rồi tích ô <b>Ưu tiên</b> trên bài cần viết, đăng.');
+      listEl.innerHTML = '<div class="empty">' + msg + '</div>';
+      return;
+    }
+  }else{
+    btnCopyUu.style.display = "none";
+    btnClearUu.style.display = "none";
+    rows = DATA.filter(d =>
+      d.group === group &&
+      (topic === "all" || (topic === "uu-tien" ? d.mil : d.topic === topic)) &&
+      (!q || d.title.toLowerCase().includes(q) || (d.source||"").toLowerCase().includes(q))
+    );
+    countEl.textContent =
+      rows.length + " tin" + (topic==="uu-tien" ? " quân sự – quốc phòng" :
+                              topic==="all" ? "" : " • "+TOPIC_LABEL[topic]);
+    if(!rows.length){ listEl.innerHTML = '<div class="empty">Không có tin phù hợp. Thử bỏ bộ lọc hoặc từ khóa khác.</div>'; return; }
+  }
   listEl.innerHTML = rows.map(d=>{
     const isNew = d.manual || (d.ts && (Date.now()/1000 - d.ts) < 43200);
     const link = esc(d.link);
@@ -977,16 +1098,24 @@ function render(){
     const img = d.image
       ? `<img src="${esc(d.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`
       : "";
+    const picked = !!pickOf(d.link);
+    const shownAgo = d.ago || agoText(d.ts);
     return `<article class="card">
-      <a class="thumb" href="${link}" target="_blank" rel="noopener" tabindex="-1" aria-hidden="true">
-        <span class="ph"><span>${source}</span></span>${img}
-      </a>
+      <div class="thumbwrap">
+        <a class="thumb" href="${link}" target="_blank" rel="noopener" tabindex="-1" aria-hidden="true">
+          <span class="ph"><span>${source}</span></span>${img}
+        </a>
+        <label class="pick${picked?" on":""}" title="Tích để đưa bài vào tab Ưu tiên đăng">
+          <input class="pickbox" type="checkbox" data-link="${link}"${picked?" checked":""}><span>Ưu tiên</span>
+        </label>
+      </div>
       <div class="body">
         <a class="title" href="${link}" target="_blank" rel="noopener">${esc(d.title)}</a>
         <div class="info">
           <span class="tag src">${source}</span>
-          <span class="time">${esc(d.manual ? "vừa thêm" : (d.ago || ""))}</span>
-          ${d.manual ? '<span class="tag new">Tự thêm</span>' : (isNew ? '<span class="tag new">Mới</span>' : "")}
+          <span class="time">${esc(d.manual ? "vừa thêm" : shownAgo)}</span>
+          ${picked ? '<span class="tag uu">Ưu tiên đăng</span>' : ''}
+          ${d.manual ? '<span class="tag new">Tự thêm</span>' : ((!picked && isNew) ? '<span class="tag new">Mới</span>' : "")}
           ${d.mil ? '<span class="tag qp">Quân sự – QP</span>' : ""}
           ${d.topic !== "hoat-dong" ? '<span class="tag">' + esc(TOPIC_LABEL[d.topic] || "") + '</span>' : ""}
         </div>
@@ -994,6 +1123,17 @@ function render(){
     </article>`;
   }).join("");
 }
+listEl.addEventListener("change", e=>{
+  const inp = e.target.closest("input.pickbox"); if(!inp) return;
+  const link = inp.dataset.link;
+  if(!authed){
+    inp.checked = !inp.checked;
+    pendingPick = link;
+    openLogin();
+    return;
+  }
+  setPicked(link, inp.checked);
+});
 document.getElementById("tabs").addEventListener("click", e=>{
   const b = e.target.closest("button"); if(!b) return;
   group = b.dataset.g;
@@ -1006,6 +1146,73 @@ chipsEl.addEventListener("click", e=>{
 });
 document.getElementById("q").addEventListener("input", e=>{ text = e.target.value; render(); });
 document.addEventListener("keydown", e=>{ if(e.key==="/" && document.activeElement.id!=="q"){ e.preventDefault(); document.getElementById("q").focus(); }});
+
+/* ---------------- dang nhap + uu tien dang ---------------- */
+function openLogin(){
+  document.getElementById("lgErr").style.display = "none";
+  document.getElementById("lgUser").value = "";
+  document.getElementById("lgPass").value = "";
+  openModal("mLogin");
+  setTimeout(()=>document.getElementById("lgUser").focus(), 60);
+}
+function doLogin(){
+  const u = document.getElementById("lgUser").value.trim();
+  const p = document.getElementById("lgPass").value;
+  if(u === ADMIN_USER && p === ADMIN_PASS){
+    authed = true;
+    try{ localStorage.setItem(AUTH_KEY, "1"); }catch(e){}
+    document.getElementById("lgErr").style.display = "none";
+    document.getElementById("lgPass").value = "";
+    closeModal("mLogin");
+    updateLoginBtn();
+    if(pendingPick){
+      const link = pendingPick; pendingPick = "";
+      setPicked(link, true);
+      toast("Đã đăng nhập và thêm bài vào tab Ưu tiên đăng.");
+    }else{
+      render();
+      toast("Đã đăng nhập.");
+    }
+  }else{
+    const err = document.getElementById("lgErr");
+    err.textContent = "Sai tài khoản hoặc mật khẩu.";
+    err.style.display = "block";
+    document.getElementById("lgPass").select();
+  }
+}
+btnLogin.onclick = ()=>{
+  if(authed){
+    authed = false; pendingPick = "";
+    try{ localStorage.removeItem(AUTH_KEY); }catch(e){}
+    updateLoginBtn(); render(); toast("Đã đăng xuất.");
+  }else{
+    pendingPick = ""; openLogin();
+  }
+};
+document.getElementById("btnLoginOk").onclick = doLogin;
+document.getElementById("lgPass").addEventListener("keydown", e=>{ if(e.key === "Enter") doLogin(); });
+document.getElementById("lgUser").addEventListener("keydown", e=>{ if(e.key === "Enter") document.getElementById("lgPass").focus(); });
+btnCopyUu.onclick = async ()=>{
+  const list = pickedList();
+  if(!list.length) return;
+  const txt = list.map((d,i)=>(i+1) + ". " + d.title + "\n" + d.link).join("\n");
+  try{
+    await navigator.clipboard.writeText(txt);
+    toast("Đã sao chép danh sách " + list.length + " bài ưu tiên.");
+  }catch(e){
+    const ta = document.createElement("textarea");
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); toast("Đã sao chép danh sách ưu tiên."); }
+    catch(_){ toast("Không sao chép được, hãy sao chép thủ công."); }
+    ta.remove();
+  }
+};
+btnClearUu.onclick = ()=>{
+  if(!authed || !picks.length) return;
+  if(!confirm("Bỏ chọn toàn bộ " + picks.length + " bài ưu tiên?")) return;
+  picks = []; savePicks(); render(); toast("Đã bỏ chọn toàn bộ.");
+};
+updateLoginBtn();
 
 /* ---------------- them link ---------------- */
 const toastEl = document.getElementById("toast");
@@ -1204,6 +1411,13 @@ def main():
 
     out_dir = os.environ.get("TIN_OUT_DIR") or HERE
     os.makedirs(out_dir, exist_ok=True)
+    logo_src = os.path.join(HERE, "LogoPDongVan@4x.png")
+    logo_dst = os.path.join(out_dir, "LogoPDongVan@4x.png")
+    if os.path.exists(logo_src) and os.path.abspath(logo_src) != os.path.abspath(logo_dst):
+        try:
+            shutil.copyfile(logo_src, logo_dst)
+        except Exception as e:
+            print("  ! loi copy logo:", e)
     notify = os.environ.get("TIN_NO_NOTIFY") != "1"
 
     # --- theo doi tin moi so voi lan chay truoc -------------------------
@@ -1238,7 +1452,7 @@ def main():
         json.dump(data, f, ensure_ascii=False, indent=1)
 
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    stamp = datetime.now().strftime("%H:%M – %d/%m/%Y")
+    stamp = datetime.now(VN_TZ).strftime("%H:%M - %d/%m/%Y")
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     out = (PAGE.replace("__DATA__", payload)
                .replace("__TIME__", stamp)
